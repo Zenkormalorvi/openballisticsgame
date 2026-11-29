@@ -34,7 +34,9 @@ pub trait Atmosphere {
     /// # Errors
     ///
     /// Returns [`Error::AltitudeOutOfRange`] if the model is not valid at that
-    /// altitude.
+    /// altitude. Custom models should report leaving their range with this
+    /// variant: the adaptive integrator treats it as a signal to retry with
+    /// a shorter step, whereas other errors stop the computation.
     fn air_at(&self, altitude: Length) -> Result<Air, Error>;
 }
 
@@ -329,6 +331,486 @@ impl Atmosphere for StandardAtmosphere {
             )),
             temperature: Temperature::from_kelvin(t),
         })
+    }
+}
+
+/// The humidity of the air at a site.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum Humidity {
+    /// Relative humidity as a fraction from 0 (dry) to 1 (saturated).
+    Relative(f64),
+    /// Dew-point temperature.
+    DewPoint(Temperature),
+}
+
+/// The atmosphere at a firing site from measured station pressure,
+/// temperature and humidity.
+///
+/// # Model
+///
+/// - Density: the CIPM-2007 equation for the density of moist air
+///   (A. Picard, R. S. Davis, M. Gläser, K. Fujii, "Revised formula for the
+///   density of moist air (CIPM-2007)", *Metrologia* 45 (2008) 149–155),
+///   eq. (1) with the molar mass of dry air (3) at the chosen CO₂ mole
+///   fraction (default 0.0004), the saturation vapour pressure (A1.1), the
+///   enhancement factor (A1.2), the water-vapour mole fraction (A1.3) and
+///   the compressibility factor (A1.4).
+/// - Variation with height: the temperature falls at 6.5 K per geopotential
+///   kilometre above the site (the lowest layer of the U.S. Standard
+///   Atmosphere, 1976, Table 4), the water-vapour mole fraction stays at its
+///   site value, and the pressure follows the hydrostatic equation
+///   dP/dH = −g₀′ M P / (Z R T) for the moist mixture of molar mass
+///   M = (1 − x_v) M_a + x_v M_v. This is integrated as the ideal-gas
+///   closed form (U.S. Standard Atmosphere eq. (33a) with M and R) times the
+///   real-gas factor exp(−(g₀′ M / R) ∫ (1/Z − 1)/T dH), the integral
+///   evaluated with composite Simpson's rule (16 panels).
+/// - Speed of sound: ideal-gas mixture, a = √(γ R T / M), with constant
+///   molar heat capacities 3.5 R for dry air (γ = 1.40, the value adopted by
+///   the U.S. Standard Atmosphere, 1976) and 4 R for water vapour (three
+///   translational and three rotational degrees of freedom). This
+///   formulation omits three effects, each a few parts in 10⁴ of the speed
+///   of sound at most: real-gas (virial) corrections, the slight
+///   temperature dependence of γ for dry air, and the partial excitation of
+///   water-vapour bending vibration in warm, humid air (about −3 × 10⁻⁴ at
+///   50 °C saturated, −3 × 10⁻⁵ at 20 °C saturated). The standard
+///   atmospheres use the same ideal-gas formulation.
+/// - Gravity: the hydrostatic equation uses geopotential height with the
+///   standard g₀′ (the convention of the standard atmospheres), not the
+///   local gravity of the site's latitude.
+/// - Humidity aloft: the water-vapour mole fraction is held at its site
+///   value, so the relative humidity rises with height and may exceed 1;
+///   condensation is not modelled. Dew points are over liquid water
+///   (CIPM-2007 (A1.1) is the vapour pressure over water).
+///
+/// # Validity
+///
+/// The CIPM-2007 equation is validated for 600 hPa to 1100 hPa and 15 °C to
+/// 27 °C, with a relative standard uncertainty of 22 × 10⁻⁶. Shooting
+/// conditions often lie outside that range; the model still evaluates there
+/// and [`SiteAtmosphere::within_formula_range`] reports whether the site
+/// conditions are inside the validated range. Heights are accepted from
+/// 2,000 m′ below the site up to 11,000 m′ geopotential altitude (the top of
+/// the constant-lapse layer); outside that [`Atmosphere::air_at`] returns an
+/// error, as it does where the temperature aloft would fall below −100 °C.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(try_from = "SiteConditions", into = "SiteConditions")
+)]
+pub struct SiteAtmosphere {
+    conditions: SiteConditions,
+    /// Site geopotential height, m′.
+    site_geopotential: f64,
+    /// Water-vapour mole fraction.
+    vapour_fraction: f64,
+    /// Molar mass of the moist mixture, kg/mol.
+    molar_mass: f64,
+    /// Molar mass of dry air, kg/mol.
+    dry_molar_mass: f64,
+}
+
+/// The measured conditions a [`SiteAtmosphere`] is built from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct SiteConditions {
+    /// Site altitude above mean sea level.
+    pub altitude: Length,
+    /// Station (absolute) pressure at the site, not corrected to sea level.
+    pub pressure: Pressure,
+    /// Air temperature at the site.
+    pub temperature: Temperature,
+    /// Humidity at the site.
+    pub humidity: Humidity,
+    /// Mole fraction of carbon dioxide (CIPM-2007 reference 0.0004).
+    pub carbon_dioxide_fraction: f64,
+}
+
+impl SiteConditions {
+    /// Site conditions with the CIPM-2007 reference CO₂ mole fraction 0.0004.
+    #[must_use]
+    pub fn new(
+        altitude: Length,
+        pressure: Pressure,
+        temperature: Temperature,
+        humidity: Humidity,
+    ) -> Self {
+        Self {
+            altitude,
+            pressure,
+            temperature,
+            humidity,
+            carbon_dioxide_fraction: 0.0004,
+        }
+    }
+
+    /// Sets the mole fraction of carbon dioxide.
+    #[must_use]
+    pub fn with_carbon_dioxide_fraction(mut self, fraction: f64) -> Self {
+        self.carbon_dioxide_fraction = fraction;
+        self
+    }
+}
+
+/// CIPM-2007: molar gas constant R, J/(mol·K).
+const CIPM_R: f64 = 8.314_472;
+/// CIPM-2007 (3): molar mass of dry air at x_CO2 = 0.0004, kg/mol, and its
+/// CO₂ slope.
+const CIPM_MA_REF: f64 = 28.965_46e-3;
+const CIPM_MA_CO2_SLOPE: f64 = 12.011e-3;
+/// CIPM-2007: molar mass of water, kg/mol.
+const CIPM_MV: f64 = 18.015_28e-3;
+/// CIPM-2007 (A1.1) saturation vapour pressure constants.
+const CIPM_A: f64 = 1.237_884_7e-5;
+const CIPM_B: f64 = -1.912_131_6e-2;
+const CIPM_C: f64 = 33.937_110_47;
+const CIPM_D: f64 = -6.343_164_5e3;
+/// CIPM-2007 (A1.2) enhancement factor constants.
+const CIPM_ALPHA: f64 = 1.000_62;
+const CIPM_BETA: f64 = 3.14e-8;
+const CIPM_GAMMA: f64 = 5.6e-7;
+/// CIPM-2007 (A1.4) compressibility constants.
+const CIPM_A0: f64 = 1.581_23e-6;
+const CIPM_A1: f64 = -2.933_1e-8;
+const CIPM_A2: f64 = 1.104_3e-10;
+const CIPM_B0: f64 = 5.707e-6;
+const CIPM_B1: f64 = -2.051e-8;
+const CIPM_C0: f64 = 1.989_8e-4;
+const CIPM_C1: f64 = -2.376e-6;
+const CIPM_D_Z: f64 = 1.83e-11;
+const CIPM_E_Z: f64 = -0.765e-8;
+/// Temperature lapse rate of the lowest standard-atmosphere layer, K/m′
+/// (U.S. Standard Atmosphere, 1976, Table 4).
+const SITE_LAPSE_RATE: f64 = -6.5e-3;
+/// Top of the constant-lapse layer, m′ (U.S. Standard Atmosphere, 1976,
+/// Table 4).
+const SITE_MAX_GEOPOTENTIAL: f64 = 11_000.0;
+/// Lowest accepted height below the site, m′.
+const SITE_MAX_DEPTH: f64 = 2000.0;
+/// Lowest accepted air temperature, K (−100 °C). Below about 121 K the
+/// CIPM-2007 compressibility polynomial (A1.4) can turn negative.
+const SITE_MIN_TEMPERATURE: f64 = 173.15;
+/// Highest accepted site temperature, K (+100 °C).
+const SITE_MAX_TEMPERATURE: f64 = 373.15;
+/// Highest accepted site pressure, Pa (about twice sea-level pressure).
+const SITE_MAX_PRESSURE: f64 = 2.0e5;
+/// Lowest accepted site pressure, Pa.
+const SITE_MIN_PRESSURE: f64 = 1.0e3;
+/// Lowest accepted site geopotential altitude, m′ (USSA 1976 lower limit).
+const SITE_MIN_GEOPOTENTIAL: f64 = -5000.0;
+
+/// Saturation vapour pressure over water, CIPM-2007 (A1.1). T in K, Pa.
+fn saturation_vapour_pressure(t_kelvin: f64) -> f64 {
+    libm::exp(CIPM_A * t_kelvin * t_kelvin + CIPM_B * t_kelvin + CIPM_C + CIPM_D / t_kelvin)
+}
+
+/// Enhancement factor, CIPM-2007 (A1.2). p in Pa, t in °C.
+fn enhancement_factor(p: f64, t_celsius: f64) -> f64 {
+    CIPM_ALPHA + CIPM_BETA * p + CIPM_GAMMA * t_celsius * t_celsius
+}
+
+/// Compressibility factor, CIPM-2007 (A1.4). p in Pa, T in K.
+fn compressibility(p: f64, t_kelvin: f64, x_v: f64) -> f64 {
+    let t = t_kelvin - 273.15;
+    1.0 - (p / t_kelvin)
+        * (CIPM_A0
+            + CIPM_A1 * t
+            + CIPM_A2 * t * t
+            + (CIPM_B0 + CIPM_B1 * t) * x_v
+            + (CIPM_C0 + CIPM_C1 * t) * x_v * x_v)
+        + (p * p) / (t_kelvin * t_kelvin) * (CIPM_D_Z + CIPM_E_Z * x_v * x_v)
+}
+
+/// Density of moist air, CIPM-2007 (1). SI units.
+fn moist_air_density(p: f64, t_kelvin: f64, x_v: f64, m_a: f64) -> f64 {
+    let z = compressibility(p, t_kelvin, x_v);
+    p * m_a / (z * CIPM_R * t_kelvin) * (1.0 - x_v * (1.0 - CIPM_MV / m_a))
+}
+
+/// Geopotential height from geometric altitude, U.S. Standard Atmosphere,
+/// 1976, eq. (18).
+fn geopotential(z: f64) -> f64 {
+    USSA_EARTH_RADIUS * z / (USSA_EARTH_RADIUS + z)
+}
+
+impl SiteAtmosphere {
+    /// Builds the site atmosphere from measured conditions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidParameter`] unless the site altitude is from
+    /// −5,000 m′ to below 11,000 m′ geopotential, the station pressure is
+    /// from 1,000 Pa to 200,000 Pa, the temperature is from −100 °C to
+    /// +100 °C, the relative humidity is from 0 to 1 (or the dew point is
+    /// not above the air temperature), the CO₂ mole fraction is from 0 to
+    /// 0.01, and the resulting water-vapour mole fraction is below 1.
+    pub fn new(conditions: SiteConditions) -> Result<Self, Error> {
+        let z = conditions.altitude.meters();
+        let p = conditions.pressure.pascals();
+        let t = conditions.temperature.kelvin();
+        let co2 = conditions.carbon_dioxide_fraction;
+        check(
+            "site altitude",
+            z,
+            z.is_finite() && z > -USSA_EARTH_RADIUS / 2.0,
+            "a finite altitude in metres",
+        )?;
+        let h_site = geopotential(z);
+        check(
+            "site altitude",
+            z,
+            (SITE_MIN_GEOPOTENTIAL..SITE_MAX_GEOPOTENTIAL).contains(&h_site),
+            "an altitude from −5,000 m′ to below 11,000 m′ geopotential",
+        )?;
+        check(
+            "pressure",
+            p,
+            p.is_finite() && (SITE_MIN_PRESSURE..=SITE_MAX_PRESSURE).contains(&p),
+            "a station pressure from 1,000 Pa to 200,000 Pa",
+        )?;
+        check(
+            "temperature",
+            t,
+            t.is_finite() && (SITE_MIN_TEMPERATURE..=SITE_MAX_TEMPERATURE).contains(&t),
+            "a temperature from −100 °C to +100 °C (173.15 K to 373.15 K)",
+        )?;
+        check(
+            "CO2 mole fraction",
+            co2,
+            co2.is_finite() && (0.0..=0.01).contains(&co2),
+            "a mole fraction from 0 to 0.01",
+        )?;
+        let x_v = match conditions.humidity {
+            Humidity::Relative(h) => {
+                check(
+                    "relative humidity",
+                    h,
+                    h.is_finite() && (0.0..=1.0).contains(&h),
+                    "a fraction from 0 to 1",
+                )?;
+                // CIPM-2007 (A1.3), first form.
+                h * enhancement_factor(p, t - 273.15) * saturation_vapour_pressure(t) / p
+            }
+            Humidity::DewPoint(td) => {
+                let td = td.kelvin();
+                check(
+                    "dew point",
+                    td,
+                    td.is_finite() && td > 0.0 && td <= t,
+                    "a temperature not above the air temperature, in K",
+                )?;
+                // CIPM-2007 (A1.3), second form.
+                enhancement_factor(p, td - 273.15) * saturation_vapour_pressure(td) / p
+            }
+        };
+        check(
+            "water vapour mole fraction",
+            x_v,
+            x_v.is_finite() && (0.0..1.0).contains(&x_v),
+            "a mole fraction below 1 (check pressure and humidity)",
+        )?;
+        // CIPM-2007 (3).
+        let m_a = CIPM_MA_REF + CIPM_MA_CO2_SLOPE * (co2 - 0.0004);
+        let molar_mass = (1.0 - x_v) * m_a + x_v * CIPM_MV;
+        Ok(Self {
+            conditions,
+            site_geopotential: h_site,
+            vapour_fraction: x_v,
+            molar_mass,
+            dry_molar_mass: m_a,
+        })
+    }
+
+    /// Builds a site atmosphere from a density altitude: the altitude in the
+    /// U.S. Standard Atmosphere, 1976 at which the standard density equals
+    /// the actual air density.
+    ///
+    /// The air is taken as dry at the given temperature, and the station
+    /// pressure is chosen so that the CIPM-2007 density at the site equals
+    /// the standard density at the density altitude.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the density altitude is outside the standard
+    /// atmosphere's range or the inputs are otherwise invalid.
+    pub fn from_density_altitude(
+        site_altitude: Length,
+        density_altitude: Length,
+        temperature: Temperature,
+    ) -> Result<Self, Error> {
+        let target = StandardAtmosphere::new()
+            .air_at(density_altitude)?
+            .density
+            .kilograms_per_cubic_meter();
+        let t = temperature.kelvin();
+        check(
+            "temperature",
+            t,
+            t.is_finite() && t > 0.0,
+            "a finite temperature above absolute zero, in K",
+        )?;
+        // Newton on p: ρ(p) is very nearly linear in p.
+        let mut p = target * CIPM_R * t / CIPM_MA_REF;
+        for _ in 0..50 {
+            let rho = moist_air_density(p, t, 0.0, CIPM_MA_REF);
+            let h = p * 1e-6;
+            let slope = (moist_air_density(p + h, t, 0.0, CIPM_MA_REF)
+                - moist_air_density(p - h, t, 0.0, CIPM_MA_REF))
+                / (2.0 * h);
+            let step = (rho - target) / slope;
+            p -= step;
+            if libm::fabs(step) <= 1e-12 * p {
+                return Self::new(SiteConditions::new(
+                    site_altitude,
+                    Pressure::from_pascals(p),
+                    temperature,
+                    Humidity::Relative(0.0),
+                ));
+            }
+        }
+        Err(Error::InvalidParameter {
+            parameter: "density altitude",
+            value: density_altitude.meters(),
+            expected: "a density altitude for which a station pressure can be found",
+        })
+    }
+
+    /// The conditions the model was built from.
+    #[must_use]
+    pub fn conditions(&self) -> SiteConditions {
+        self.conditions
+    }
+
+    /// The water-vapour mole fraction at the site (CIPM-2007 (A1.3)).
+    #[must_use]
+    pub fn vapour_mole_fraction(&self) -> f64 {
+        self.vapour_fraction
+    }
+
+    /// Whether the site pressure and temperature lie inside the range over
+    /// which the CIPM-2007 equation is validated (600 hPa to 1100 hPa,
+    /// 15 °C to 27 °C).
+    #[must_use]
+    pub fn within_formula_range(&self) -> bool {
+        let p = self.conditions.pressure.hectopascals();
+        let t = self.conditions.temperature.celsius();
+        (600.0..=1100.0).contains(&p) && (15.0..=27.0).contains(&t)
+    }
+
+    /// Air pressure at the given altitude above mean sea level.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::AltitudeOutOfRange`] outside the model's range.
+    pub fn pressure_at(&self, altitude: Length) -> Result<Pressure, Error> {
+        let dh = self.height_above_site(altitude)?;
+        Ok(Pressure::from_pascals(self.pressure_at_height(dh)))
+    }
+
+    /// Geopotential height above the site, checked against the valid range.
+    fn height_above_site(&self, altitude: Length) -> Result<f64, Error> {
+        let z = altitude.meters();
+        if !(z.is_finite() && z > -USSA_EARTH_RADIUS / 2.0) {
+            return Err(self.out_of_range(altitude));
+        }
+        let h = geopotential(z);
+        let dh = h - self.site_geopotential;
+        if dh < -SITE_MAX_DEPTH
+            || h > SITE_MAX_GEOPOTENTIAL
+            || self.temperature_at(dh) < SITE_MIN_TEMPERATURE
+        {
+            return Err(self.out_of_range(altitude));
+        }
+        Ok(dh)
+    }
+
+    fn out_of_range(&self, altitude: Length) -> Error {
+        let z_of = |h: f64| USSA_EARTH_RADIUS * h / (USSA_EARTH_RADIUS - h);
+        Error::AltitudeOutOfRange {
+            altitude_m: altitude.meters(),
+            min_m: z_of(self.site_geopotential - SITE_MAX_DEPTH),
+            max_m: z_of(SITE_MAX_GEOPOTENTIAL),
+        }
+    }
+
+    /// Temperature (K) at geopotential height difference `dh` above the site.
+    fn temperature_at(&self, dh: f64) -> f64 {
+        self.conditions.temperature.kelvin() + SITE_LAPSE_RATE * dh
+    }
+
+    /// Ideal-gas hydrostatic pressure at `dh` above the site (USSA (33a)
+    /// with the moist molar mass and CIPM R).
+    fn ideal_pressure_at(&self, dh: f64) -> f64 {
+        let t0 = self.conditions.temperature.kelvin();
+        let exponent = USSA_G0_PRIME * self.molar_mass / (CIPM_R * SITE_LAPSE_RATE);
+        self.conditions.pressure.pascals() * libm::pow(t0 / self.temperature_at(dh), exponent)
+    }
+
+    /// Pressure at `dh` above the site including the real-gas effect.
+    ///
+    /// With P = P_ideal · e^y, the hydrostatic equation
+    /// d ln P / dH = −g₀′ M / (Z R T) becomes
+    /// dy/dH = −(g₀′ M / R) (1/Z(P_ideal e^y, T) − 1) / T, y(0) = 0, which is
+    /// integrated with 16 classical Runge–Kutta steps (the correction is of
+    /// order 1e-4 and smooth, so the integration error is below 1e-11
+    /// relative in P across the accepted range).
+    fn pressure_at_height(&self, dh: f64) -> f64 {
+        const STEPS: u32 = 16;
+        let k = USSA_G0_PRIME * self.molar_mass / CIPM_R;
+        let rate = |h: f64, y: f64| {
+            let t = self.temperature_at(h);
+            let p = self.ideal_pressure_at(h) * libm::exp(y);
+            let z = compressibility(p, t, self.vapour_fraction);
+            -k * (1.0 / z - 1.0) / t
+        };
+        let step = dh / f64::from(STEPS);
+        let mut y = 0.0_f64;
+        for i in 0..STEPS {
+            let h = step * f64::from(i);
+            let k1 = rate(h, y);
+            let k2 = rate(h + step / 2.0, y + step / 2.0 * k1);
+            let k3 = rate(h + step / 2.0, y + step / 2.0 * k2);
+            let k4 = rate(h + step, y + step * k3);
+            y += step / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        }
+        self.ideal_pressure_at(dh) * libm::exp(y)
+    }
+}
+
+impl Atmosphere for SiteAtmosphere {
+    fn air_at(&self, altitude: Length) -> Result<Air, Error> {
+        let dh = self.height_above_site(altitude)?;
+        let t = self.temperature_at(dh);
+        let p = self.pressure_at_height(dh);
+        let density = moist_air_density(p, t, self.vapour_fraction, self.dry_molar_mass);
+        // Ideal-gas mixture: molar C_p = (1 − x_v)·3.5R + x_v·4R.
+        let x = self.vapour_fraction;
+        let cp_over_r = (1.0 - x) * 3.5 + x * 4.0;
+        let gamma = cp_over_r / (cp_over_r - 1.0);
+        let speed = libm::sqrt(gamma * CIPM_R * t / self.molar_mass);
+        Ok(Air {
+            density: Density::from_kilograms_per_cubic_meter(density),
+            speed_of_sound: Velocity::from_meters_per_second(speed),
+            temperature: Temperature::from_kelvin(t),
+        })
+    }
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<SiteConditions> for SiteAtmosphere {
+    type Error = Error;
+    fn try_from(conditions: SiteConditions) -> Result<Self, Error> {
+        Self::new(conditions)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<SiteAtmosphere> for SiteConditions {
+    fn from(value: SiteAtmosphere) -> Self {
+        value.conditions
     }
 }
 
@@ -682,6 +1164,302 @@ mod tests {
             .pressure_at(Length::from_meters(z + 1e-6))
             .unwrap();
         assert!(((below.pascals() - above.pascals()) / above.pascals()).abs() < 1e-9);
+    }
+
+    fn site(t_c: f64, rh: f64, p_pa: f64, z: f64) -> SiteAtmosphere {
+        SiteAtmosphere::new(SiteConditions::new(
+            Length::from_meters(z),
+            Pressure::from_pascals(p_pa),
+            Temperature::from_celsius(t_c),
+            Humidity::Relative(rh),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn site_density_matches_cipm_2007_check_value() {
+        // CIPM-2007 eq. (1) evaluated independently (two separate scripts)
+        // at 101 325 Pa, 20 °C, 50 % RH, x_CO2 = 0.0004: 1.199314 kg/m³,
+        // with x_v = 0.0115893.
+        let s = site(20.0, 0.5, 101_325.0, 0.0);
+        let air = s.air_at(Length::from_meters(0.0)).unwrap();
+        assert!((air.density.kilograms_per_cubic_meter() - 1.199_314).abs() < 1e-6);
+        assert!((s.vapour_mole_fraction() - 0.011_589_3).abs() < 1e-7);
+        assert!(s.within_formula_range());
+        assert!(!site(-10.0, 0.5, 101_325.0, 0.0).within_formula_range());
+    }
+
+    #[test]
+    fn dry_site_speed_of_sound_is_the_standard_value() {
+        // Dry air at 15 °C, 101 325 Pa: ideal gas √(γ R T / M) with γ = 1.4
+        // and the CIPM-2007 R = 8.314472 J/(mol·K), M_a = 28.96546 g/mol:
+        // √(1.4 · 8.314472 · 288.15 / 0.02896546) = 340.2908 m/s. The U.S.
+        // Standard Atmosphere (older R and M₀) prints 340.29 m/s.
+        let air = site(15.0, 0.0, 101_325.0, 0.0)
+            .air_at(Length::from_meters(0.0))
+            .unwrap();
+        let expected = libm::sqrt(1.4 * 8.314_472 * 288.15 / 0.028_965_46);
+        assert!((air.speed_of_sound.meters_per_second() - expected).abs() < 1e-9);
+        assert!((air.speed_of_sound.meters_per_second() - 340.29).abs() < 0.005);
+    }
+
+    #[test]
+    fn site_humidity_agrees_with_book_at_moderate_temperatures() {
+        // McCoy Table 8.3, ICAO columns at 29.92 inHg (density ratio to
+        // 0.0764742 lb/ft³, speed of sound in ft/s). The book uses simple
+        // humidity factors (8.24), (8.26) and 3-figure rounding; agreement
+        // within 0.002 in the ratio and 0.5 ft/s is expected up to 70 °F,
+        // where those factors are adequate.
+        let rows = [
+            (32.0, 0.0, 1.055, 1087.0),
+            (32.0, 1.0, 1.053, 1087.9),
+            (59.0, 0.5, 0.997, 1117.8),
+            (59.0, 1.0, 0.994, 1119.1),
+            (70.0, 0.5, 0.975, 1130.2),
+        ];
+        for (t_f, rh, ratio, a) in rows {
+            let s = SiteAtmosphere::new(SiteConditions::new(
+                Length::from_meters(0.0),
+                Pressure::from_inches_of_mercury(29.92),
+                Temperature::from_fahrenheit(t_f),
+                Humidity::Relative(rh),
+            ))
+            .unwrap();
+            let air = s.air_at(Length::from_meters(0.0)).unwrap();
+            let r = air.density.pounds_per_cubic_foot() / 0.076_474_2;
+            assert!((r - ratio).abs() < 0.002, "{t_f} {rh}: {r}");
+            assert!(
+                (air.speed_of_sound.feet_per_second() - a).abs() < 0.5,
+                "{t_f} {rh}"
+            );
+        }
+    }
+
+    #[test]
+    fn site_pressure_is_hydrostatic() {
+        // dP/dH = −g₀′ ρ (hydrostatic equation in geopotential height,
+        // USSA 1976 eqs. (4), (16)), checked by central differences
+        // (truncation error ≈ 6e-10 at dz = 0.5 m) at extreme accepted
+        // conditions and heights up to the 11 km′ limit.
+        let cases = [
+            site(-40.0, 1.0, 110_000.0, 0.0),
+            site(50.0, 1.0, 60_000.0, 4000.0),
+            site(25.0, 0.8, 85_000.0, 1500.0),
+        ];
+        for s in &cases {
+            let z0 = s.conditions().altitude.meters();
+            for dz_site in [-1900.0, 0.0, 500.0, 3000.0, 6000.0] {
+                let z = z0 + dz_site;
+                let Ok(air) = s.air_at(Length::from_meters(z)) else {
+                    continue;
+                };
+                let dz = 0.5;
+                let p_hi = s
+                    .pressure_at(Length::from_meters(z + dz))
+                    .unwrap()
+                    .pascals();
+                let p_lo = s
+                    .pressure_at(Length::from_meters(z - dz))
+                    .unwrap()
+                    .pascals();
+                let dp_dh = (p_hi - p_lo) / (geopotential(z + dz) - geopotential(z - dz));
+                let expected = -USSA_G0_PRIME * air.density.kilograms_per_cubic_meter();
+                assert!(
+                    ((dp_dh - expected) / expected).abs() < 2e-9,
+                    "at {z}: {dp_dh} vs {expected}"
+                );
+            }
+        }
+        let s = &cases[2];
+        let p0 = s
+            .pressure_at(Length::from_meters(1500.0))
+            .unwrap()
+            .pascals();
+        assert!((p0 - 85_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn site_pressure_matches_direct_integration() {
+        // Independent method: integrate d ln P / dH = −g₀′ M / (Z(P, T) R T)
+        // directly with 4000 RK4 steps (no ideal-gas split) from the site up
+        // to the highest accepted height at the most compressible accepted
+        // conditions (−40 °C, 1100 hPa, saturated). At that site the
+        // temperature reaches the −100 °C floor before 11 km′.
+        let s = site(-40.0, 1.0, 110_000.0, 0.0);
+        let m = s.molar_mass;
+        let x_v = s.vapour_mole_fraction();
+        let t0 = s.conditions().temperature.kelvin();
+        let rate = |h: f64, lnp: f64| {
+            let t = t0 + SITE_LAPSE_RATE * h;
+            let z = compressibility(libm::exp(lnp), t, x_v);
+            -USSA_G0_PRIME * m / (z * CIPM_R * t)
+        };
+        let h_top = (SITE_MIN_TEMPERATURE - t0) / SITE_LAPSE_RATE;
+        let n = 4000;
+        let step = h_top / f64::from(n);
+        let mut lnp = libm::log(110_000.0);
+        for i in 0..n {
+            let h = step * f64::from(i);
+            let k1 = rate(h, lnp);
+            let k2 = rate(h + step / 2.0, lnp + step / 2.0 * k1);
+            let k3 = rate(h + step / 2.0, lnp + step / 2.0 * k2);
+            let k4 = rate(h + step, lnp + step * k3);
+            lnp += step / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+        }
+        let z = USSA_EARTH_RADIUS * h_top / (USSA_EARTH_RADIUS - h_top);
+        let p = s.pressure_at(Length::from_meters(z)).unwrap().pascals();
+        let reference = libm::exp(lnp);
+        assert!(
+            ((p - reference) / reference).abs() < 1e-10,
+            "{p} vs {reference}"
+        );
+    }
+
+    #[test]
+    fn site_dew_point_and_humidity_forms_agree() {
+        // CIPM-2007 (A1.3): x_v = h f(p,t) p_sv(t)/p = f(p,t_d) p_sv(t_d)/p.
+        // A dew point equal to the air temperature is saturation, h = 1.
+        let at = |humidity: Humidity| {
+            SiteAtmosphere::new(SiteConditions::new(
+                Length::from_meters(0.0),
+                Pressure::from_pascals(95_000.0),
+                Temperature::from_celsius(22.0),
+                humidity,
+            ))
+            .unwrap()
+            .vapour_mole_fraction()
+        };
+        let saturated = at(Humidity::Relative(1.0));
+        let dew = at(Humidity::DewPoint(Temperature::from_celsius(22.0)));
+        assert!(((saturated - dew) / dew).abs() < 1e-15);
+        // A lower dew point: x_v = f(p, t_d) p_sv(t_d) / p, computed here
+        // from the CIPM constants directly.
+        let td = 283.15_f64;
+        let p = 95_000.0;
+        let psv = libm::exp(
+            1.237_884_7e-5 * td * td - 1.912_131_6e-2 * td + 33.937_110_47 - 6.343_164_5e3 / td,
+        );
+        let f = 1.000_62 + 3.14e-8 * p + 5.6e-7 * 10.0 * 10.0;
+        let expected = f * psv / p;
+        let got = at(Humidity::DewPoint(Temperature::from_kelvin(td)));
+        assert!(((got - expected) / expected).abs() < 1e-14);
+    }
+
+    #[test]
+    fn site_carbon_dioxide_changes_dry_molar_mass() {
+        // CIPM-2007 (3): M_a = [28.96546 + 12.011 (x_CO2 − 0.0004)] g/mol.
+        for co2 in [0.0, 0.0004, 0.01] {
+            let s = SiteAtmosphere::new(
+                SiteConditions::new(
+                    Length::from_meters(0.0),
+                    Pressure::from_pascals(101_325.0),
+                    Temperature::from_celsius(20.0),
+                    Humidity::Relative(0.0),
+                )
+                .with_carbon_dioxide_fraction(co2),
+            )
+            .unwrap();
+            let expected = (28.965_46 + 12.011 * (co2 - 0.0004)) * 1e-3;
+            assert!((s.dry_molar_mass - expected).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn humid_speed_of_sound_closed_form() {
+        // Ideal mixture: C_p/R = 3.5(1 − x) + 4x, γ = C_p/(C_p − R),
+        // M = (1 − x) M_a + x M_v, a = √(γ R T / M).
+        let s = site(30.0, 0.9, 98_000.0, 0.0);
+        let x = s.vapour_mole_fraction();
+        let cp = 3.5 * (1.0 - x) + 4.0 * x;
+        let gamma = cp / (cp - 1.0);
+        let m = (1.0 - x) * 28.965_46e-3 + x * 18.015_28e-3;
+        let expected = libm::sqrt(gamma * 8.314_472 * 303.15 / m);
+        let a = s
+            .air_at(Length::from_meters(0.0))
+            .unwrap()
+            .speed_of_sound
+            .meters_per_second();
+        assert!(((a - expected) / expected).abs() < 1e-14);
+    }
+
+    #[test]
+    fn formula_range_boundaries() {
+        assert!(site(15.0, 0.5, 60_000.0, 0.0).within_formula_range());
+        assert!(site(27.0, 0.5, 110_000.0, 0.0).within_formula_range());
+        assert!(!site(14.99, 0.5, 101_325.0, 0.0).within_formula_range());
+        assert!(!site(20.0, 0.5, 59_999.0, 0.0).within_formula_range());
+        assert!(!site(20.0, 0.5, 110_001.0, 0.0).within_formula_range());
+    }
+
+    #[test]
+    fn density_altitude() {
+        // By definition the site density equals the standard density at the
+        // density altitude (USSA 1976 Table I: ρ(1000 m) = 1.1117 kg/m³).
+        let s = SiteAtmosphere::from_density_altitude(
+            Length::from_meters(300.0),
+            Length::from_meters(1000.0),
+            Temperature::from_celsius(30.0),
+        )
+        .unwrap();
+        let rho = s
+            .air_at(Length::from_meters(300.0))
+            .unwrap()
+            .density
+            .kilograms_per_cubic_meter();
+        let standard = StandardAtmosphere::new()
+            .air_at(Length::from_meters(1000.0))
+            .unwrap()
+            .density
+            .kilograms_per_cubic_meter();
+        assert!(((rho - standard) / standard).abs() < 1e-11);
+        assert!((rho - 1.1117).abs() < 0.00005);
+    }
+
+    #[test]
+    fn site_rejects_bad_inputs_and_heights() {
+        let bad = SiteAtmosphere::new(SiteConditions::new(
+            Length::from_meters(0.0),
+            Pressure::from_pascals(101_325.0),
+            Temperature::from_celsius(20.0),
+            Humidity::Relative(1.5),
+        ));
+        assert!(bad.is_err());
+        let s = site(20.0, 0.5, 101_325.0, 0.0);
+        assert!(s.air_at(Length::from_meters(-2100.0)).is_err());
+        assert!(s.air_at(Length::from_meters(11_100.0)).is_err());
+        assert!(s.air_at(Length::from_meters(-1.0e7)).is_err());
+        // Water-vapour mole fraction ≥ 1: 60 °C saturated at 200 hPa.
+        assert!(
+            SiteAtmosphere::new(SiteConditions::new(
+                Length::from_meters(0.0),
+                Pressure::from_pascals(20_000.0),
+                Temperature::from_celsius(60.0),
+                Humidity::Relative(1.0),
+            ))
+            .is_err()
+        );
+        // Physical bounds on the site conditions.
+        assert!(
+            SiteAtmosphere::new(SiteConditions::new(
+                Length::from_meters(0.0),
+                Pressure::from_pascals(1.0e8),
+                Temperature::from_celsius(20.0),
+                Humidity::Relative(0.0),
+            ))
+            .is_err()
+        );
+        assert!(
+            SiteAtmosphere::new(SiteConditions::new(
+                Length::from_meters(-30_000.0),
+                Pressure::from_pascals(101_325.0),
+                Temperature::from_celsius(20.0),
+                Humidity::Relative(0.0),
+            ))
+            .is_err()
+        );
+        // Temperature aloft below −100 °C: a −90 °C site, 2 km up.
+        let cold = site(-90.0, 0.0, 30_000.0, 5000.0);
+        assert!(cold.air_at(Length::from_meters(7000.0)).is_err());
     }
 
     #[test]

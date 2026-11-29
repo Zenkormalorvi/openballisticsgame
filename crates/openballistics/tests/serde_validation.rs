@@ -9,7 +9,7 @@
 
 use openballistics::atmosphere::{ArmyStandardMetro, UniformAtmosphere};
 use openballistics::drag::{ConstantDrag, DragTable};
-use openballistics::trajectory::BallisticCoefficient;
+use openballistics::trajectory::{BallisticCoefficient, HeightProfileWind, RangeSegmentedWind};
 
 #[test]
 fn rejects_invalid_ballistic_coefficients() {
@@ -65,4 +65,40 @@ fn rejects_invalid_atmospheres() {
         .abs()
             < 1e-12
     );
+}
+
+#[test]
+fn rejects_invalid_wind_profiles() {
+    let w = r#"{"downrange":1.0,"vertical":0.0,"crossrange":2.0}"#;
+    let segments_bad = [
+        r#"{"points":[]}"#.to_string(),
+        format!(r#"{{"points":[[5.0,{w}]]}}"#),
+        format!(r#"{{"points":[[0.0,{w}],[0.0,{w}]]}}"#),
+    ];
+    for json in &segments_bad {
+        assert!(
+            serde_json::from_str::<RangeSegmentedWind>(json).is_err(),
+            "{json}"
+        );
+    }
+    let profile_bad = [
+        format!(r#"{{"points":[[0.0,{w}]]}}"#),
+        format!(r#"{{"points":[[1.0,{w}],[0.0,{w}]]}}"#),
+    ];
+    for json in &profile_bad {
+        assert!(
+            serde_json::from_str::<HeightProfileWind>(json).is_err(),
+            "{json}"
+        );
+    }
+    let ok: RangeSegmentedWind =
+        serde_json::from_str(&format!(r#"{{"points":[[0.0,{w}],[100.0,{w}]]}}"#)).unwrap();
+    let round_trip: RangeSegmentedWind =
+        serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+    assert_eq!(ok, round_trip);
+    let ok: HeightProfileWind =
+        serde_json::from_str(&format!(r#"{{"points":[[-1.0,{w}],[10.0,{w}]]}}"#)).unwrap();
+    let round_trip: HeightProfileWind =
+        serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+    assert_eq!(ok, round_trip);
 }

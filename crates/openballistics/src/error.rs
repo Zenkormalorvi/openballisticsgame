@@ -49,10 +49,11 @@ pub enum Error {
         /// Highest valid altitude, in metres.
         max_m: f64,
     },
-    /// The projectile stopped moving downrange (its horizontal velocity fell
-    /// to zero or below) before reaching a requested range.
+    /// The projectile stopped moving downrange (its velocity component along
+    /// the line of sight fell to zero or below) before reaching a requested
+    /// range.
     NotMovingDownrange {
-        /// Range reached, in metres.
+        /// Range along the line of sight reached, in metres.
         range_m: f64,
     },
     /// The adaptive integrator could not meet its error tolerance without
@@ -88,6 +89,37 @@ pub enum Error {
     EventNotConverged {
         /// Time of flight at the start of the step, in seconds.
         time_s: f64,
+    },
+    /// The zeroing iteration (solving for the bore angles that hit a given
+    /// point, or for the ranges where the path crosses the line of sight)
+    /// did not converge.
+    ZeroNotConverged {
+        /// The smallest miss distance reached, in metres.
+        residual_m: f64,
+    },
+    /// The iteration for the lead on a moving target did not converge.
+    LeadNotConverged {
+        /// The smallest miss distance reached, in metres.
+        residual_m: f64,
+    },
+    /// A wind profile was evaluated at a height it does not cover.
+    WindHeightOutOfRange {
+        /// The height above the muzzle, in metres.
+        height_m: f64,
+        /// Lowest height of the profile, in metres.
+        min_m: f64,
+        /// Highest height of the profile, in metres.
+        max_m: f64,
+    },
+    /// A tabulated relation was evaluated at a temperature outside its
+    /// table.
+    TemperatureOutOfRange {
+        /// The requested temperature, in kelvin.
+        temperature_k: f64,
+        /// Lowest tabulated temperature, in kelvin.
+        min_k: f64,
+        /// Highest tabulated temperature, in kelvin.
+        max_k: f64,
     },
 }
 
@@ -136,6 +168,30 @@ impl fmt::Display for Error {
             Self::EventNotConverged { time_s } => write!(
                 f,
                 "locating a range or band boundary within the step starting at t = {time_s} s did not converge"
+            ),
+            Self::ZeroNotConverged { residual_m } => write!(
+                f,
+                "the zeroing iteration did not converge (smallest miss {residual_m} m); check that the zero distance is reachable"
+            ),
+            Self::LeadNotConverged { residual_m } => write!(
+                f,
+                "the lead iteration did not converge (smallest miss {residual_m} m); check that the target can be reached"
+            ),
+            Self::WindHeightOutOfRange {
+                height_m,
+                min_m,
+                max_m,
+            } => write!(
+                f,
+                "height {height_m} m above the muzzle is outside the wind profile's range [{min_m} m, {max_m} m]"
+            ),
+            Self::TemperatureOutOfRange {
+                temperature_k,
+                min_k,
+                max_k,
+            } => write!(
+                f,
+                "temperature {temperature_k} K is outside the table's range [{min_k} K, {max_k} K]"
             ),
         }
     }

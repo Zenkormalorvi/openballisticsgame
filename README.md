@@ -8,10 +8,24 @@ source and every numerical step under error control.
 ## Features
 
 - Point-mass trajectories (`openballistics::trajectory`): drag, gravity and
-  constant wind in three dimensions, at any elevation. Results at the ranges
-  you ask for, landed on exactly rather than interpolated: height, height
-  above the line of sight, windage, velocity, airspeed, Mach number, time of
-  flight and kinetic energy.
+  wind in three dimensions, at any elevation. Results at the distances along
+  the line of sight you ask for, landed on exactly rather than interpolated:
+  horizontal range, height, height above the line of sight, windage,
+  velocity, airspeed, Mach number, time of flight and kinetic energy.
+- Shot geometry: inclined line of sight (uphill or downhill, integrated in
+  the earth frame with no inclined-fire approximation), cant, sight height
+  and lateral sight offset, and bore elevation and windage angles relative
+  to the line of sight.
+- Zeroing: the bore elevation and windage that hit a point at a given
+  distance (with an optional offset), and the inverse, the near and far
+  ranges where a given bore angle crosses the line of sight.
+- Wind: constant, from compass or clock directions, piecewise constant in
+  range (segment boundaries landed on exactly), linear in height between
+  given heights, or any custom model through a trait. Vertical wind is
+  supported.
+- Lead on a target crossing the line of sight at constant speed.
+- Muzzle velocity from propellant temperature, from a user-supplied linear
+  sensitivity or table.
 - Ballistic coefficients that are constant or change with speed (velocity
   bands), and conversion of a ballistic coefficient between drag references.
 - Adaptive fourth-order Runge–Kutta integration with step-doubling error
@@ -21,9 +35,12 @@ source and every numerical step under error control.
   interpolation, and no silent extrapolation; a constant drag coefficient;
   and a trait for custom models.
 - Atmospheres (`openballistics::atmosphere`): the U.S. Standard Atmosphere,
-  1976 (identical to the ICAO standard atmosphere to 32 km), the Army
-  Standard Metro atmosphere anchored at a firing site, a uniform atmosphere
-  for idealised problems, and a trait for custom models. Density and speed of sound vary
+  1976 (identical to the ICAO standard atmosphere to 32 km); a site
+  atmosphere from measured station pressure, temperature and humidity (or
+  dew point), with moist-air density from the CIPM-2007 equation, or from a
+  density altitude; the Army Standard Metro atmosphere anchored at a firing
+  site; a uniform atmosphere for idealised problems; and a trait for custom
+  models. Density and speed of sound vary
   with altitude along the path.
 - Unit-safe quantities (`openballistics::units`): every value carries its
   unit, is stored in SI, and converts exactly to the customary units used in
@@ -113,7 +130,13 @@ never extrapolated beyond their Mach range.
 
 The atmosphere supplies air density and speed of sound at each altitude.
 `StandardAtmosphere` implements the U.S. Standard Atmosphere, 1976 from its
-defining layer equations, valid from −5 km to 80 km. Army Standard Metro follows McCoy, Ch. 8, §8.5, anchored at the firing site's
+defining layer equations, valid from −5 km to 80 km. `SiteAtmosphere`
+takes measured conditions at the firing site and computes moist-air density
+with the CIPM-2007 equation (Picard et al., *Metrologia* 45, 2008), with
+temperature falling at the standard 6.5 K/km above the site and pressure from
+the hydrostatic equation. The CIPM-2007 equation is validated for 15–27 °C
+and 600–1100 hPa; outside that range the result is an extrapolation, which
+`within_formula_range` reports. Army Standard Metro follows McCoy, Ch. 8, §8.5, anchored at the firing site's
 altitude, temperature and pressure; it assumes the standard 78 % relative
 humidity of that atmosphere.
 
@@ -122,6 +145,14 @@ humidity of that atmosphere.
 The point-mass model integrates McCoy's equations (8.1)–(8.6) with time as
 the independent variable. The model uses a flat earth with constant gravity;
 earth curvature, gravity variation and earth rotation are not included.
+
+### Shot geometry
+
+Ranges in a trajectory table are distances along the line of sight, which
+may be inclined. Heights above the line of sight are measured normal to it,
+and windage is horizontal. The bore elevation and windage are angles from
+the line of sight in the rifle's own frame, so they turn with the cant.
+`Shot::zero` finds them for a given zero distance.
 
 ## Examples
 
@@ -137,6 +168,11 @@ cargo run --example pistol_trajectory
 - Closed-form checks: the vacuum trajectory, straight-line flight with drag
   and no gravity (with and without wind, and across ballistic-coefficient
   bands), each to 1e-10 relative or better at tight tolerance.
+- Shot geometry, zeroing and lead are checked against vacuum closed forms
+  (inclined line of sight, cant, sight offsets, zero angles, near and far
+  zeros, lead), and inclined fire against McCoy's Example 3.5 (Ch. 3).
+  Range-segmented and height-varying wind are checked against closed forms
+  for straight-line flight with drag.
 - Worked examples from McCoy, Ch. 8 (Figs. 8.3, 8.5, 8.6) are reproduced to
   the precision of the printed values.
 - The default integrator tolerance is tested against a much tighter reference
@@ -150,10 +186,16 @@ cargo run --example pistol_trajectory
   verified independently before any real-world use.
 - Standard drag functions (G1, G7 and others) are not yet included; supply
   your own drag table.
-- Point-mass model only; no spin drift, Coriolis effect, aerodynamic jump or
-  humidity correction yet.
-- Constant wind only. Zeroing (solving for the elevation that hits a given
-  range) is not yet provided.
+- Point-mass model only; no spin drift, Coriolis effect or aerodynamic jump
+  yet. Gravity is constant (no variation with latitude or altitude).
+- Humidity is handled by `SiteAtmosphere`; Army Standard Metro assumes its
+  standard 78 % relative humidity. The speed of sound in humid air uses the
+  ideal-gas mixture formulation of the standard atmospheres, which omits
+  effects of a few parts in 10⁴.
+- Lead assumes a target moving across the line of sight at constant speed;
+  motion toward or away from the shooter is not modelled. The
+  powder-temperature relation is whatever the user supplies; interior
+  ballistics is not modelled.
 
 ## License
 

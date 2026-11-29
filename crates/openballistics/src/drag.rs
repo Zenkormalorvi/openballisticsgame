@@ -28,7 +28,10 @@ pub trait DragModel {
     /// # Errors
     ///
     /// Returns [`Error::MachOutOfRange`] if `mach` lies outside the range
-    /// returned by [`DragModel::mach_range`], or is not finite.
+    /// returned by [`DragModel::mach_range`], or is not finite. Custom
+    /// models should report leaving their range with this variant: the
+    /// adaptive integrator treats it as a signal to retry with a shorter
+    /// step, whereas other errors stop the computation.
     fn drag_coefficient(&self, mach: f64) -> Result<f64, Error>;
 
     /// The closed interval of Mach numbers over which the model is defined.

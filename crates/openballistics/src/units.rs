@@ -620,6 +620,33 @@ fn joules_per_foot_pound() -> f64 {
     METERS_PER_FOOT * KILOGRAMS_PER_POUND * STANDARD_GRAVITY_M_PER_S2
 }
 
+quantity!(
+    /// A change of speed per unit change of temperature, such as the
+    /// temperature sensitivity of a propellant. Stored in metres per second
+    /// per kelvin.
+    ///
+    /// A temperature difference of one kelvin equals one degree Celsius and
+    /// 1.8 degrees Fahrenheit (exact).
+    TemperatureSensitivity,
+    from_meters_per_second_per_kelvin,
+    meters_per_second_per_kelvin,
+    "metres per second per kelvin"
+);
+
+impl TemperatureSensitivity {
+    /// Creates a sensitivity from feet per second per degree Fahrenheit
+    /// (exact: 0.3048 m/s × 1.8 per kelvin).
+    #[must_use]
+    pub fn from_feet_per_second_per_fahrenheit(value: f64) -> Self {
+        Self(value * METERS_PER_FOOT * RANKINE_PER_KELVIN)
+    }
+    /// Returns the sensitivity in feet per second per degree Fahrenheit.
+    #[must_use]
+    pub fn feet_per_second_per_fahrenheit(self) -> f64 {
+        self.0 / (METERS_PER_FOOT * RANKINE_PER_KELVIN)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,6 +733,18 @@ mod tests {
             rel(
                 ArealDensity::from_pounds_per_square_inch(1.0).kilograms_per_square_meter(),
                 expected
+            ) < 1e-15
+        );
+    }
+
+    #[test]
+    fn temperature_sensitivity_definition() {
+        // 1 (ft/s)/°F = 0.3048 m/s per (1/1.8) K = 0.548 64 (m/s)/K, exact.
+        assert!(
+            rel(
+                TemperatureSensitivity::from_feet_per_second_per_fahrenheit(1.0)
+                    .meters_per_second_per_kelvin(),
+                0.548_64
             ) < 1e-15
         );
     }
