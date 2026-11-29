@@ -15,7 +15,9 @@ extern crate alloc;
 
 pub mod atmosphere;
 pub mod drag;
+pub mod effects;
 mod error;
+pub mod stability;
 pub mod trajectory;
 pub mod units;
 

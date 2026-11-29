@@ -16,11 +16,11 @@ use openballistics::Error;
 use openballistics::atmosphere::{ArmyStandardMetro, UniformAtmosphere};
 use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
 use openballistics::trajectory::{
-    BallisticCoefficient, HeightProfileWind, Integrator, Projectile, RangeSegmentedWind, Shot,
-    Wind, WindModel, WindRate, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, Projectile,
+    RangeSegmentedWind, Shot, Wind, WindModel, WindRate, ZeroOffset,
 };
 use openballistics::units::{
-    Acceleration, Angle, ArealDensity, Density, Length, Temperature, Velocity,
+    Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Temperature, Velocity,
 };
 
 fn vacuum() -> UniformAtmosphere {
@@ -46,11 +46,13 @@ fn bc(lb_per_in2: f64) -> BallisticCoefficient {
 }
 
 fn tight() -> Integrator {
-    Integrator::AdaptiveRungeKutta4 {
-        relative_tolerance: 1e-13,
-        position_tolerance: Length::from_meters(1e-12),
-        velocity_tolerance: Velocity::from_meters_per_second(1e-12),
-    }
+    Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-13)
+            .with_position(Length::from_meters(1e-12))
+            .with_velocity(Velocity::from_meters_per_second(1e-12))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-12)),
+    )
 }
 
 fn rel(a: f64, b: f64) -> f64 {

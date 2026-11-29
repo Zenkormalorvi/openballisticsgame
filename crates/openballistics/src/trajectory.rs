@@ -27,9 +27,45 @@
 //! Right-handed, earth-fixed, origin at the muzzle: x downrange (horizontal,
 //! along the azimuth of fire), y up, z to the right looking downrange.
 //! Gravity acts along −y with constant magnitude. This is the flat-earth
-//! frame of McCoy's point-mass model: the curvature of the earth, the change
-//! in the direction of gravity along the path and the rotation of the earth
-//! are not included in this model.
+//! frame of McCoy's point-mass model: the curvature of the earth and the
+//! change in the direction of gravity along the path are not included in
+//! this model.
+//!
+//! # Earth rotation
+//!
+//! The frame is fixed to the rotating earth. With
+//! [`Shot::with_earth_rotation`] the Coriolis acceleration −2 Ω × V is added
+//! to the equations of motion, with the full rotation vector Ω of
+//! [`EarthRotation`] and V the velocity
+//! relative to the ground (McCoy (8.27)). It is off by default.
+//!
+//! # Spin and stability
+//!
+//! When the projectile has [`SpinProperties`] with a spin damping table,
+//! the spin rate p is integrated along the path with the other state
+//! variables, from the axial moment equation (McCoy (10.39), no canted
+//! fins): I_x dp/dt = ½ ρ Ṽ S d² C_lp(M) p, with the air density, airspeed
+//! and Mach number at each point. With constant ρ and coefficients this
+//! reproduces McCoy (10.78) exactly; here they vary along the path. It
+//! starts from p₀ = 2π V₀/(length per turn) (McCoy (12.97)). Each output
+//! point then reports the gyroscopic and dynamic stability factors of the
+//! linear theory (see [`crate::stability`]) when the needed coefficient
+//! tables are given. In this point-mass model spin and stability are
+//! outputs: they do not act on the path (the yaw of repose and spin drift
+//! belong to the modified point-mass model).
+//!
+//! # Aerodynamic jump
+//!
+//! With [`Shot::with_aerodynamic_jump`] the launch direction is turned by
+//! the aerodynamic jump due to the wind at the muzzle
+//! ([`aerodynamic_jump`], McCoy (12.93)):
+//! the bore direction b becomes the unit vector along
+//! b + tan(J_v) u_b + tan(J_h) r_b, where u_b and r_b are the unit vectors
+//! perpendicular to the bore toward the rifle's top and right, and J_v and
+//! J_h the vertical and horizontal jump angles. For a bore along the line
+//! of sight this is a rotation by J_v about the rifle's right axis. The
+//! muzzle speed is unchanged. The wind components used are those of the
+//! wind at the muzzle along u_b and r_b. It is off by default.
 //!
 //! # Shot geometry
 //!
@@ -81,8 +117,12 @@ use core::f64::consts::PI;
 
 use crate::atmosphere::{Air, Atmosphere};
 use crate::drag::DragModel;
+use crate::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use crate::error::Error;
-use crate::units::{Acceleration, Angle, ArealDensity, Energy, Length, Mass, Time, Velocity};
+use crate::stability::{AerodynamicCoefficients, SpinProperties, damping_and_magnus_lift_terms};
+use crate::units::{
+    Acceleration, Angle, AngularVelocity, ArealDensity, Energy, Length, Mass, Time, Velocity,
+};
 
 mod aim;
 mod muzzle_velocity;
@@ -260,12 +300,14 @@ fn check_bc(value: ArealDensity) -> Result<(), Error> {
 }
 
 /// A projectile for the point-mass model: a drag model and a ballistic
-/// coefficient referenced to it, and optionally its mass.
+/// coefficient referenced to it, and optionally its mass and its spin
+/// properties.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Projectile<D> {
     drag: D,
     ballistic_coefficient: BallisticCoefficient,
     mass: Option<Mass>,
+    spin: Option<SpinProperties>,
 }
 
 impl<D: DragModel> Projectile<D> {
@@ -277,6 +319,7 @@ impl<D: DragModel> Projectile<D> {
             drag,
             ballistic_coefficient,
             mass: None,
+            spin: None,
         }
     }
 
@@ -309,6 +352,7 @@ impl<D: DragModel> Projectile<D> {
                 ArealDensity::from_kilograms_per_square_meter(c),
             )?,
             mass: Some(mass),
+            spin: None,
         })
     }
 
@@ -337,6 +381,37 @@ impl<D: DragModel> Projectile<D> {
     /// The mass, if known.
     pub fn mass(&self) -> Option<Mass> {
         self.mass
+    }
+
+    /// Sets the spin properties: inertia, twist and aerodynamic
+    /// coefficients, for the spin rate and stability factors reported along
+    /// the path and for the aerodynamic jump.
+    ///
+    /// The drag coefficient of the projectile itself, needed for the
+    /// dynamic stability factor, is C_D = C_D,ref(M) m/(C d²), with m and d
+    /// from the spin properties and C the ballistic coefficient: the drag
+    /// that gives the deceleration of the point-mass model (McCoy (6.5),
+    /// (6.43)). With [`Projectile::from_mass_and_diameter`] and the same
+    /// mass and diameter this is the form factor times the drag model's
+    /// coefficient.
+    ///
+    /// The coefficient tables should span the Mach numbers of the flight.
+    /// The spin damping table enters the integrated state, so a trajectory
+    /// whose Mach number leaves it fails with [`Error::MachOutOfRange`]. The
+    /// other tables feed only the reported stability factors: where they
+    /// do not cover the Mach number the factor is not reported at that point
+    /// (`None`; tables are never extrapolated). The aerodynamic jump needs
+    /// the lift force and overturning moment tables to cover the muzzle
+    /// Mach number.
+    #[must_use]
+    pub fn with_spin(mut self, spin: SpinProperties) -> Self {
+        self.spin = Some(spin);
+        self
+    }
+
+    /// The spin properties, if given.
+    pub fn spin(&self) -> Option<&SpinProperties> {
+        self.spin.as_ref()
     }
 }
 
@@ -406,15 +481,9 @@ pub enum Integrator {
     /// of the step. A trial step that evaluates the drag model, atmosphere
     /// or wind outside its valid range at one of its stages is rejected and
     /// retried with a fifth of its length; the error is reported only if the
-    /// step reaches the minimum length.
-    AdaptiveRungeKutta4 {
-        /// Relative tolerance (dimensionless). Default 1e-10.
-        relative_tolerance: f64,
-        /// Absolute tolerance for position components. Default 1e-9 m.
-        position_tolerance: Length,
-        /// Absolute tolerance for velocity components. Default 1e-9 m/s.
-        velocity_tolerance: Velocity,
-    },
+    /// step reaches the minimum length. The tolerances are given by
+    /// [`AdaptiveTolerances`].
+    AdaptiveRungeKutta4(AdaptiveTolerances),
     /// Classical fourth-order Runge–Kutta with a fixed time step and no
     /// error control; the caller is responsible for choosing a small enough
     /// step. The global error falls as the fourth power of the step when
@@ -432,11 +501,110 @@ pub enum Integrator {
 
 impl Default for Integrator {
     fn default() -> Self {
-        Self::AdaptiveRungeKutta4 {
-            relative_tolerance: 1e-10,
-            position_tolerance: Length::from_meters(1e-9),
-            velocity_tolerance: Velocity::from_meters_per_second(1e-9),
+        Self::AdaptiveRungeKutta4(AdaptiveTolerances::default())
+    }
+}
+
+/// The error tolerances of [`Integrator::AdaptiveRungeKutta4`]: one
+/// relative tolerance and an absolute tolerance for each kind of state
+/// component.
+///
+/// Start from [`AdaptiveTolerances::default`] and change what you need with
+/// the `with_*` methods. Every tolerance must be finite and positive; this
+/// is checked when a trajectory is computed.
+///
+/// ```
+/// use openballistics::trajectory::{AdaptiveTolerances, Integrator};
+/// use openballistics::units::Length;
+///
+/// let tight = Integrator::AdaptiveRungeKutta4(
+///     AdaptiveTolerances::default()
+///         .with_relative(1e-13)
+///         .with_position(Length::from_meters(1e-12)),
+/// );
+/// # let _ = tight;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default)
+)]
+#[non_exhaustive]
+pub struct AdaptiveTolerances {
+    relative: f64,
+    position: Length,
+    velocity: Velocity,
+    spin: AngularVelocity,
+}
+
+impl Default for AdaptiveTolerances {
+    /// Relative 1e-10, position 1e-9 m, velocity 1e-9 m/s, spin rate
+    /// 1e-9 rad/s.
+    fn default() -> Self {
+        Self {
+            relative: 1e-10,
+            position: Length::from_meters(1e-9),
+            velocity: Velocity::from_meters_per_second(1e-9),
+            spin: AngularVelocity::from_radians_per_second(1e-9),
         }
+    }
+}
+
+impl AdaptiveTolerances {
+    /// Sets the relative tolerance (dimensionless; default 1e-10).
+    #[must_use]
+    pub fn with_relative(mut self, relative: f64) -> Self {
+        self.relative = relative;
+        self
+    }
+
+    /// Sets the absolute tolerance for position components (default
+    /// 1e-9 m).
+    #[must_use]
+    pub fn with_position(mut self, position: Length) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Sets the absolute tolerance for velocity components (default
+    /// 1e-9 m/s).
+    #[must_use]
+    pub fn with_velocity(mut self, velocity: Velocity) -> Self {
+        self.velocity = velocity;
+        self
+    }
+
+    /// Sets the absolute tolerance for the spin rate, used when it is
+    /// integrated (default 1e-9 rad/s).
+    #[must_use]
+    pub fn with_spin(mut self, spin: AngularVelocity) -> Self {
+        self.spin = spin;
+        self
+    }
+
+    /// The relative tolerance.
+    #[must_use]
+    pub fn relative(&self) -> f64 {
+        self.relative
+    }
+
+    /// The absolute tolerance for position components.
+    #[must_use]
+    pub fn position(&self) -> Length {
+        self.position
+    }
+
+    /// The absolute tolerance for velocity components.
+    #[must_use]
+    pub fn velocity(&self) -> Velocity {
+        self.velocity
+    }
+
+    /// The absolute tolerance for the spin rate.
+    #[must_use]
+    pub fn spin(&self) -> AngularVelocity {
+        self.spin
     }
 }
 /// One row of a trajectory table.
@@ -475,6 +643,27 @@ pub struct TrajectoryPoint {
     /// Kinetic energy relative to the ground, if the projectile mass is
     /// known.
     pub energy: Option<Energy>,
+    /// Spin rate (positive for a right-hand spin), if the projectile has
+    /// spin properties with a spin damping table.
+    pub spin_rate: Option<AngularVelocity>,
+    /// Gyroscopic stability factor S_g = P²/(4M) of the linear theory
+    /// (McCoy (10.85)) at this point. Greater than 1 for a gyroscopically
+    /// stable spin-stabilized projectile; negative for a statically stable
+    /// one (C_Mα < 0), which is gyroscopically stable at any spin.
+    ///
+    /// `None` when it is not defined here: no spin rate is integrated, no
+    /// overturning moment table is given, the table does not cover this
+    /// Mach number (it is not extrapolated), C_Mα is zero, or the air
+    /// density is zero.
+    pub gyroscopic_stability: Option<f64>,
+    /// Dynamic stability factor S_d = 2T/H of the linear theory (McCoy
+    /// (10.107)) at this point, from the lift force, pitch damping and
+    /// Magnus moment tables and the drag coefficient of the projectile.
+    ///
+    /// `None` when it is not defined here: one of those tables is not given
+    /// or does not cover this Mach number (it is not extrapolated), the
+    /// damping term H is zero, or the air density is zero.
+    pub dynamic_stability: Option<f64>,
 }
 
 /// A shot: a projectile fired at a muzzle velocity, with a given sight and
@@ -504,6 +693,8 @@ pub struct Shot<D, A, W = Wind> {
     gravity: Acceleration,
     integrator: Integrator,
     max_steps: u64,
+    earth_rotation: Option<EarthRotation>,
+    aerodynamic_jump: bool,
 }
 
 impl<D: DragModel, A: Atmosphere> Shot<D, A, Wind> {
@@ -527,6 +718,8 @@ impl<D: DragModel, A: Atmosphere> Shot<D, A, Wind> {
             gravity: Acceleration::STANDARD_GRAVITY,
             integrator: Integrator::default(),
             max_steps: 10_000_000,
+            earth_rotation: None,
+            aerodynamic_jump: false,
         }
     }
 }
@@ -619,6 +812,8 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             gravity: self.gravity,
             integrator: self.integrator,
             max_steps: self.max_steps,
+            earth_rotation: self.earth_rotation,
+            aerodynamic_jump: self.aerodynamic_jump,
         }
     }
 
@@ -642,6 +837,37 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     pub fn with_max_steps(mut self, max_steps: u64) -> Self {
         self.max_steps = max_steps;
         self
+    }
+
+    /// Adds the Coriolis acceleration of the rotating earth for the given
+    /// latitude and azimuth of the line of sight (see the
+    /// [module documentation](self) and [`EarthRotation`]). Off by default.
+    #[must_use]
+    pub fn with_earth_rotation(mut self, rotation: EarthRotation) -> Self {
+        self.earth_rotation = Some(rotation);
+        self
+    }
+
+    /// Turns the aerodynamic jump due to the wind at the muzzle on or off
+    /// (off by default). When on, the projectile must have
+    /// [`SpinProperties`] with lift force and overturning moment tables and
+    /// be gyroscopically stable at the muzzle; see
+    /// [`aerodynamic_jump`] and the
+    /// [module documentation](self).
+    #[must_use]
+    pub fn with_aerodynamic_jump(mut self, enabled: bool) -> Self {
+        self.aerodynamic_jump = enabled;
+        self
+    }
+
+    /// The rotation of the earth, if set.
+    pub fn earth_rotation(&self) -> Option<EarthRotation> {
+        self.earth_rotation
+    }
+
+    /// Whether the aerodynamic jump is applied.
+    pub fn aerodynamic_jump(&self) -> bool {
+        self.aerodynamic_jump
     }
 
     /// The projectile.
@@ -757,11 +983,18 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             });
         }
         match self.integrator {
-            Integrator::AdaptiveRungeKutta4 {
-                relative_tolerance,
-                position_tolerance,
-                velocity_tolerance,
-            } => {
+            Integrator::AdaptiveRungeKutta4(tolerances) => {
+                let (relative_tolerance, position_tolerance, velocity_tolerance, spin_tolerance) = (
+                    tolerances.relative,
+                    tolerances.position,
+                    tolerances.velocity,
+                    tolerances.spin,
+                );
+                check_positive(
+                    "spin tolerance",
+                    spin_tolerance.radians_per_second(),
+                    "a finite, positive angular velocity (rad/s)",
+                )?;
                 check_positive(
                     "relative tolerance",
                     relative_tolerance,
@@ -847,7 +1080,8 @@ impl Frame {
     }
 }
 
-/// Position and velocity, SI units.
+/// Position, velocity and spin rate, SI units. The spin rate is zero and
+/// stays zero when it is not integrated.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct State {
     x: f64,
@@ -856,6 +1090,7 @@ struct State {
     vx: f64,
     vy: f64,
     vz: f64,
+    spin: f64,
 }
 
 impl State {
@@ -868,11 +1103,12 @@ impl State {
             vx: self.vx + h * rate.vx,
             vy: self.vy + h * rate.vy,
             vz: self.vz + h * rate.vz,
+            spin: self.spin + h * rate.spin,
         }
     }
 
-    fn components(&self) -> [f64; 6] {
-        [self.x, self.y, self.z, self.vx, self.vy, self.vz]
+    fn components(&self) -> [f64; 7] {
+        [self.x, self.y, self.z, self.vx, self.vy, self.vz, self.spin]
     }
 }
 
@@ -887,6 +1123,16 @@ struct Regime {
     wind_from: f64,
     /// Next wind discontinuity (+∞ if none).
     wind_to: f64,
+}
+
+/// A table lookup for an output-only quantity: a Mach number outside the
+/// table means the quantity is not reported (`None`); other errors stand.
+fn covered(value: Result<f64, Error>) -> Result<Option<f64>, Error> {
+    match value {
+        Ok(v) => Ok(Some(v)),
+        Err(Error::MachOutOfRange { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Whether an error says that a model was evaluated outside its domain (as
@@ -916,6 +1162,17 @@ struct Solver<'s, D, A, W> {
     frame: Frame,
     /// Unit vector along the bore, b, in earth-frame components.
     bore: [f64; 3],
+    /// Unit vector perpendicular to the bore toward the rifle's top, u_b.
+    bore_up: [f64; 3],
+    /// Unit vector perpendicular to the bore toward the rifle's right,
+    /// r_b = b × u_b.
+    bore_right: [f64; 3],
+    /// The earth's angular velocity Ω in the frame, rad/s, when the
+    /// rotation of the earth is included.
+    rotation: Option<[f64; 3]>,
+    /// The spin properties, when the spin rate is integrated (a spin
+    /// damping table is given).
+    spin: Option<&'s SpinProperties>,
     steps: u64,
 }
 
@@ -966,6 +1223,19 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             cv * ch * along[1] + sv * rifle_up[1] + cv * sh * rifle_right[1],
             cv * ch * along[2] + sv * rifle_up[2] + cv * sh * rifle_right[2],
         ];
+        // u_b = ∂b/∂θv = −sin θv cos θh ℓ + cos θv u' − sin θv sin θh r'
+        // (unit length, perpendicular to b); r_b = b × u_b completes the
+        // right-handed set (ℓ × u' = r'), so that r_b = r' when θh = 0.
+        let bore_up = [
+            -sv * ch * along[0] + cv * rifle_up[0] - sv * sh * rifle_right[0],
+            -sv * ch * along[1] + cv * rifle_up[1] - sv * sh * rifle_right[1],
+            -sv * ch * along[2] + cv * rifle_up[2] - sv * sh * rifle_right[2],
+        ];
+        let bore_right = [
+            bore[1] * bore_up[2] - bore[2] * bore_up[1],
+            bore[2] * bore_up[0] - bore[0] * bore_up[2],
+            bore[0] * bore_up[1] - bore[1] * bore_up[0],
+        ];
         Self {
             shot,
             frame: Frame {
@@ -975,6 +1245,14 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 sight,
             },
             bore,
+            bore_up,
+            bore_right,
+            rotation: shot.earth_rotation.map(|r| r.vector()),
+            spin: shot
+                .projectile
+                .spin
+                .as_ref()
+                .filter(|p| p.spin_damping().is_some()),
             steps: 0,
         }
     }
@@ -1031,14 +1309,32 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         // Ĉ = ρ π C_D / (8 C), McCoy (6.5).
         let drag_factor = air.density.kilograms_per_cubic_meter() * PI * cd / (8.0 * c);
         let k = drag_factor * airspeed;
-        Ok(State {
+        let mut rate = State {
             x: s.vx,
             y: s.vy,
             z: s.vz,
             vx: -k * ux,
             vy: -k * uy - self.shot.gravity.meters_per_second_squared(),
             vz: -k * uz,
-        })
+            spin: 0.0,
+        };
+        if let Some([ox, oy, oz]) = self.rotation {
+            // Coriolis acceleration Λ = −2 Ω × V with V relative to the
+            // ground; component by component this is McCoy (8.27).
+            rate.vx += -2.0 * (oy * s.vz - oz * s.vy);
+            rate.vy += -2.0 * (oz * s.vx - ox * s.vz);
+            rate.vz += -2.0 * (ox * s.vy - oy * s.vx);
+        }
+        if let Some(spin) = self.spin {
+            // McCoy (10.39) without fin cant, at the local air and Mach.
+            rate.spin = spin.spin_acceleration(
+                air.density.kilograms_per_cubic_meter(),
+                airspeed,
+                mach,
+                s.spin,
+            )?;
+        }
+        Ok(rate)
     }
 
     /// One classical RK4 step, McCoy (9.35).
@@ -1054,6 +1350,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             vx: (k1.vx + 2.0 * k2.vx + 2.0 * k3.vx + k4.vx) / 6.0,
             vy: (k1.vy + 2.0 * k2.vy + 2.0 * k3.vy + k4.vy) / 6.0,
             vz: (k1.vz + 2.0 * k2.vz + 2.0 * k3.vz + k4.vz) / 6.0,
+            spin: (k1.spin + 2.0 * k2.spin + 2.0 * k3.spin + k4.spin) / 6.0,
         };
         Ok(s.advanced(&weighted, h))
     }
@@ -1074,6 +1371,9 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             .mass
             .map(|m| Energy::from_joules(0.5 * m.kilograms() * speed * speed));
         let d = self.frame.sight_to(s);
+        let mach = airspeed / air.speed_of_sound.meters_per_second();
+        let (spin_rate, gyroscopic_stability, dynamic_stability) =
+            self.stability_at(s, &air, airspeed, mach, regime)?;
         Ok(TrajectoryPoint {
             range: Length::from_meters(range),
             horizontal_range: Length::from_meters(s.x),
@@ -1083,9 +1383,94 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             windage: Length::from_meters(dot(&d, &self.frame.right)),
             velocity: Velocity::from_meters_per_second(speed),
             airspeed: Velocity::from_meters_per_second(airspeed),
-            mach: airspeed / air.speed_of_sound.meters_per_second(),
+            mach,
             energy,
+            spin_rate,
+            gyroscopic_stability,
+            dynamic_stability,
         })
+    }
+
+    /// The spin rate and the stability factors of the linear theory at a
+    /// state, each when its data are given (see [`TrajectoryPoint`]). The
+    /// drag coefficient of the projectile is C_D,ref(M) m/(C d²).
+    #[allow(clippy::type_complexity)]
+    fn stability_at(
+        &self,
+        s: &State,
+        air: &Air,
+        airspeed: f64,
+        mach: f64,
+        regime: &Regime,
+    ) -> Result<(Option<AngularVelocity>, Option<f64>, Option<f64>), Error> {
+        let Some(properties) = self.shot.projectile.spin.as_ref() else {
+            return Ok((None, None, None));
+        };
+        let spin_rate = self
+            .spin
+            .map(|_| AngularVelocity::from_radians_per_second(s.spin));
+        if air.density.kilograms_per_cubic_meter() <= 0.0 {
+            return Ok((spin_rate, None, None));
+        }
+        let d = properties.diameter().meters();
+        let c = self
+            .shot
+            .projectile
+            .ballistic_coefficient
+            .value(regime.band)?;
+        let drag = self.shot.projectile.drag.drag_coefficient(mach)?
+            * properties.mass().kilograms()
+            / (c * d * d);
+        let (axial, transverse) = properties.inertia_factors();
+        let density_factor = properties.density_factor(air.density);
+        // S_g = P²/(4M) needs only the spin rate and C_Mα. It is absent where
+        // the C_Mα table does not cover the Mach number or C_Mα is zero.
+        let gyroscopic = match (spin_rate, properties.overturning_moment()) {
+            (Some(p), Some(table)) => match covered(table.coefficient(mach))? {
+                Some(overturning) => {
+                    let ratio = p.radians_per_second() * d / airspeed;
+                    let big_p = (transverse / axial) * ratio;
+                    let big_m = transverse * density_factor * overturning;
+                    (big_m != 0.0).then(|| big_p * big_p / (4.0 * big_m))
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        // S_d = 2T/H needs C_Lα, C_Mq + C_Mα̇, C_Mpα and C_D, not the spin
+        // rate. It is absent where one of the tables does not cover the
+        // Mach number or H is zero.
+        let dynamic = match (
+            properties.lift_force(),
+            properties.pitch_damping(),
+            properties.magnus_moment(),
+        ) {
+            (Some(lift), Some(damping), Some(magnus)) => {
+                match (
+                    covered(lift.coefficient(mach))?,
+                    covered(damping.coefficient(mach))?,
+                    covered(magnus.coefficient(mach))?,
+                ) {
+                    (Some(lift_force), Some(pitch_damping), Some(magnus_moment)) => {
+                        let coefficients = AerodynamicCoefficients::default()
+                            .with_drag(drag)
+                            .with_lift_force(lift_force)
+                            .with_pitch_damping(pitch_damping)
+                            .with_magnus_moment(magnus_moment);
+                        let (h, t) = damping_and_magnus_lift_terms(
+                            density_factor,
+                            axial,
+                            transverse,
+                            &coefficients,
+                        );
+                        (h != 0.0).then(|| 2.0 * t / h)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        Ok((spin_rate, gyroscopic, dynamic))
     }
 
     fn count_step(&mut self) -> Result<(), Error> {
@@ -1122,15 +1507,82 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             .map_or(f64::INFINITY, Length::meters)
     }
 
+    /// The launch direction: the bore direction, turned by the
+    /// aerodynamic jump when it is switched on (see the
+    /// [module documentation](self)).
+    fn launch_direction(&self) -> Result<[f64; 3], Error> {
+        if !self.shot.aerodynamic_jump {
+            return Ok(self.bore);
+        }
+        let spin = self
+            .shot
+            .projectile
+            .spin
+            .as_ref()
+            .ok_or(Error::MissingProjectileData {
+                data: "spin properties (for the aerodynamic jump)",
+            })?;
+        let muzzle = State {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            vz: 0.0,
+            spin: 0.0,
+        };
+        let air = self.air(&muzzle)?;
+        let w = self
+            .shot
+            .wind
+            .wind_at(Length::from_meters(0.0), Length::from_meters(0.0))?;
+        let wind = [
+            w.downrange.meters_per_second(),
+            w.vertical.meters_per_second(),
+            w.crossrange.meters_per_second(),
+        ];
+        let v0 = self.shot.muzzle_velocity.meters_per_second();
+        let relative = [
+            v0 * self.bore[0] - wind[0],
+            v0 * self.bore[1] - wind[1],
+            v0 * self.bore[2] - wind[2],
+        ];
+        let airspeed = libm::sqrt(dot(&relative, &relative));
+        let jump = aerodynamic_jump(
+            spin,
+            &MuzzleConditions {
+                muzzle_velocity: self.shot.muzzle_velocity,
+                mach: airspeed / air.speed_of_sound.meters_per_second(),
+                density: air.density,
+                crosswind: Velocity::from_meters_per_second(dot(&wind, &self.bore_right)),
+                vertical_wind: Velocity::from_meters_per_second(dot(&wind, &self.bore_up)),
+            },
+        )?;
+        let (tv, th) = (jump.vertical.tan(), jump.horizontal.tan());
+        let turned = [
+            self.bore[0] + tv * self.bore_up[0] + th * self.bore_right[0],
+            self.bore[1] + tv * self.bore_up[1] + th * self.bore_right[1],
+            self.bore[2] + tv * self.bore_up[2] + th * self.bore_right[2],
+        ];
+        let length = libm::sqrt(dot(&turned, &turned));
+        Ok([turned[0] / length, turned[1] / length, turned[2] / length])
+    }
+
     fn run(&mut self, ranges: &[Length]) -> Result<Vec<TrajectoryPoint>, Error> {
         let v0 = self.shot.muzzle_velocity.meters_per_second();
+        let launch = self.launch_direction()?;
         let mut s = State {
             x: 0.0,
             y: 0.0,
             z: 0.0,
-            vx: v0 * self.bore[0],
-            vy: v0 * self.bore[1],
-            vz: v0 * self.bore[2],
+            vx: v0 * launch[0],
+            vy: v0 * launch[1],
+            vz: v0 * launch[2],
+            spin: self.spin.map_or(0.0, |p| {
+                p.twist()
+                    .spin_rate(self.shot.muzzle_velocity)
+                    .radians_per_second()
+            }),
         };
         let mut t = 0.0_f64;
         let bc = &self.shot.projectile.ballistic_coefficient;
@@ -1143,7 +1595,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         regime.band = bc.band_of(self.airspeed(&s, &regime)?);
         let mut h = match self.shot.integrator {
             Integrator::FixedRungeKutta4 { step } => step.seconds(),
-            Integrator::AdaptiveRungeKutta4 { .. } => 1e-4,
+            Integrator::AdaptiveRungeKutta4(_) => 1e-4,
         };
 
         let mut out = Vec::with_capacity(ranges.len());
@@ -1389,7 +1841,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
     fn propagate(&self, s: &State, h: f64, regime: &Regime) -> Result<State, Error> {
         match self.shot.integrator {
             Integrator::FixedRungeKutta4 { .. } => self.rk4(s, h, regime),
-            Integrator::AdaptiveRungeKutta4 { .. } => {
+            Integrator::AdaptiveRungeKutta4(_) => {
                 let mid = self.rk4(s, h / 2.0, regime)?;
                 self.rk4(&mid, h / 2.0, regime)
             }
@@ -1410,13 +1862,11 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 let h = step.seconds();
                 Ok((self.rk4(s, h, regime)?, h, h))
             }
-            Integrator::AdaptiveRungeKutta4 {
-                relative_tolerance,
-                position_tolerance,
-                velocity_tolerance,
-            } => {
-                let atol_p = position_tolerance.meters();
-                let atol_v = velocity_tolerance.meters_per_second();
+            Integrator::AdaptiveRungeKutta4(tolerances) => {
+                let relative_tolerance = tolerances.relative;
+                let atol_p = tolerances.position.meters();
+                let atol_v = tolerances.velocity.meters_per_second();
+                let atol_s = tolerances.spin.radians_per_second();
                 let mut h = h;
                 loop {
                     let trial = self
@@ -1442,7 +1892,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     };
                     // Error of `half` ≈ (half − full) / 15 (step doubling).
                     let mut norm = 0.0_f64;
-                    let tolerances = [atol_p, atol_p, atol_p, atol_v, atol_v, atol_v];
+                    let tolerances = [atol_p, atol_p, atol_p, atol_v, atol_v, atol_v, atol_s];
                     for (((a, b), y0), atol) in half
                         .components()
                         .iter()

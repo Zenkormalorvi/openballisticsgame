@@ -19,13 +19,17 @@ use openballistics::atmosphere::{
     UniformAtmosphere,
 };
 use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
+use openballistics::effects::{EarthRotation, MuzzleConditions};
+use openballistics::stability::{
+    AerodynamicCoefficients, CoefficientTable, SpinProperties, StabilityParameters, Twist,
+};
 use openballistics::trajectory::{
-    BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity, Projectile,
-    RangeSegmentedWind, Shot, Wind, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity,
+    Projectile, RangeSegmentedWind, Shot, Wind, ZeroOffset,
 };
 use openballistics::units::{
-    Acceleration, Angle, ArealDensity, Density, Length, Mass, Pressure, Temperature,
-    TemperatureSensitivity, Time, Velocity,
+    Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
+    Pressure, Temperature, TemperatureSensitivity, Time, Velocity,
 };
 use serde::Deserialize;
 
@@ -74,6 +78,17 @@ pub enum DragInput {
     },
 }
 
+impl InterpolationInput {
+    /// The core interpolation method.
+    #[must_use]
+    pub fn build(self) -> Interpolation {
+        match self {
+            Self::MonotoneCubic => Interpolation::MonotoneCubic,
+            Self::Linear => Interpolation::Linear,
+        }
+    }
+}
+
 impl DragInput {
     /// Builds the core drag model.
     ///
@@ -85,13 +100,10 @@ impl DragInput {
             Self::Table {
                 points,
                 interpolation,
-            } => {
-                let interpolation = match interpolation {
-                    InterpolationInput::MonotoneCubic => Interpolation::MonotoneCubic,
-                    InterpolationInput::Linear => Interpolation::Linear,
-                };
-                AnyDrag::Table(DragTable::with_interpolation(points, interpolation)?)
-            }
+            } => AnyDrag::Table(DragTable::with_interpolation(
+                points,
+                interpolation.build(),
+            )?),
             Self::Constant { drag_coefficient } => {
                 AnyDrag::Constant(ConstantDrag::new(*drag_coefficient)?)
             }
@@ -143,6 +155,246 @@ impl BallisticCoefficientInput {
     }
 }
 
+/// An aerodynamic coefficient table of `[mach, coefficient]` points.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoefficientTableInput {
+    /// The points.
+    pub points: Vec<(f64, f64)>,
+    /// The interpolation method.
+    #[serde(default)]
+    pub interpolation: InterpolationInput,
+}
+
+impl CoefficientTableInput {
+    /// Builds the core table.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructor.
+    pub fn build(&self) -> Result<CoefficientTable, BindingError> {
+        Ok(CoefficientTable::with_interpolation(
+            &self.points,
+            self.interpolation.build(),
+        )?)
+    }
+}
+
+/// The direction of a rifling twist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TwistDirection {
+    /// Right hand (clockwise seen from behind).
+    Right,
+    /// Left hand.
+    Left,
+}
+
+/// A rifling twist.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TwistInput {
+    /// Length per turn, m.
+    pub length: f64,
+    /// Direction.
+    pub direction: TwistDirection,
+}
+
+impl TwistInput {
+    /// Builds the core twist.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructors.
+    pub fn build(&self) -> Result<Twist, BindingError> {
+        let length = Length::from_meters(self.length);
+        Ok(match self.direction {
+            TwistDirection::Right => Twist::right_hand(length)?,
+            TwistDirection::Left => Twist::left_hand(length)?,
+        })
+    }
+}
+
+/// Spin properties: mass (kg), diameter (m), moments of inertia (kg·m²),
+/// twist and optional coefficient tables.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SpinInput {
+    /// Mass, kg.
+    pub mass: f64,
+    /// Reference diameter, m.
+    pub diameter: f64,
+    /// Axial moment of inertia, kg·m².
+    pub axial_moment_of_inertia: f64,
+    /// Transverse moment of inertia, kg·m².
+    pub transverse_moment_of_inertia: f64,
+    /// The twist.
+    pub twist: TwistInput,
+    /// Spin damping moment coefficient C_lp.
+    #[serde(default)]
+    pub spin_damping: Option<CoefficientTableInput>,
+    /// Overturning moment coefficient C_Mα.
+    #[serde(default)]
+    pub overturning_moment: Option<CoefficientTableInput>,
+    /// Lift force coefficient C_Lα.
+    #[serde(default)]
+    pub lift_force: Option<CoefficientTableInput>,
+    /// Pitch damping moment coefficient sum C_Mq + C_Mα̇.
+    #[serde(default)]
+    pub pitch_damping: Option<CoefficientTableInput>,
+    /// Magnus moment coefficient C_Mpα.
+    #[serde(default)]
+    pub magnus_moment: Option<CoefficientTableInput>,
+}
+
+impl SpinInput {
+    /// Builds the core spin properties.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructors.
+    pub fn build(&self) -> Result<SpinProperties, BindingError> {
+        let mut spin = SpinProperties::new(
+            Mass::from_kilograms(self.mass),
+            Length::from_meters(self.diameter),
+            MomentOfInertia::from_kilogram_square_meters(self.axial_moment_of_inertia),
+            MomentOfInertia::from_kilogram_square_meters(self.transverse_moment_of_inertia),
+            self.twist.build()?,
+        )?;
+        if let Some(t) = &self.spin_damping {
+            spin = spin.with_spin_damping(t.build()?);
+        }
+        if let Some(t) = &self.overturning_moment {
+            spin = spin.with_overturning_moment(t.build()?);
+        }
+        if let Some(t) = &self.lift_force {
+            spin = spin.with_lift_force(t.build()?);
+        }
+        if let Some(t) = &self.pitch_damping {
+            spin = spin.with_pitch_damping(t.build()?);
+        }
+        if let Some(t) = &self.magnus_moment {
+            spin = spin.with_magnus_moment(t.build()?);
+        }
+        Ok(spin)
+    }
+}
+
+/// Aerodynamic coefficients at one Mach number (dimensionless).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoefficientsInput {
+    /// C_D.
+    pub drag: f64,
+    /// C_Lα.
+    pub lift_force: f64,
+    /// C_Mα.
+    pub overturning_moment: f64,
+    /// C_Mq + C_Mα̇.
+    pub pitch_damping: f64,
+    /// C_Mpα.
+    pub magnus_moment: f64,
+}
+
+impl CoefficientsInput {
+    /// The core coefficients.
+    #[must_use]
+    pub fn build(&self) -> AerodynamicCoefficients {
+        AerodynamicCoefficients::default()
+            .with_drag(self.drag)
+            .with_lift_force(self.lift_force)
+            .with_overturning_moment(self.overturning_moment)
+            .with_pitch_damping(self.pitch_damping)
+            .with_magnus_moment(self.magnus_moment)
+    }
+}
+
+/// The dimensionless inputs of the linear stability theory.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StabilityParametersInput {
+    /// ρ S d / (2m).
+    pub density_factor: f64,
+    /// m d²/I_x.
+    pub axial_inertia_factor: f64,
+    /// m d²/I_y.
+    pub transverse_inertia_factor: f64,
+    /// p d / V, rad per caliber.
+    pub spin_ratio: f64,
+    /// The coefficients.
+    pub coefficients: CoefficientsInput,
+}
+
+impl StabilityParametersInput {
+    /// The core parameters.
+    #[must_use]
+    pub fn build(&self) -> StabilityParameters {
+        StabilityParameters::default()
+            .with_density_factor(self.density_factor)
+            .with_axial_inertia_factor(self.axial_inertia_factor)
+            .with_transverse_inertia_factor(self.transverse_inertia_factor)
+            .with_spin_ratio(self.spin_ratio)
+            .with_coefficients(self.coefficients.build())
+    }
+}
+
+/// The conditions at the muzzle for the aerodynamic jump (SI units).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MuzzleConditionsInput {
+    /// Muzzle velocity, m/s.
+    pub muzzle_velocity: f64,
+    /// Mach number at the muzzle.
+    pub mach: f64,
+    /// Air density, kg/m³.
+    pub density: f64,
+    /// Wind across the bore toward the rifle's right, m/s.
+    #[serde(default)]
+    pub crosswind: f64,
+    /// Wind across the bore toward the rifle's top, m/s.
+    #[serde(default)]
+    pub vertical_wind: f64,
+}
+
+impl MuzzleConditionsInput {
+    /// The core conditions.
+    #[must_use]
+    pub fn build(&self) -> MuzzleConditions {
+        MuzzleConditions::new(
+            Velocity::from_meters_per_second(self.muzzle_velocity),
+            self.mach,
+            Density::from_kilograms_per_cubic_meter(self.density),
+        )
+        .with_crosswind(Velocity::from_meters_per_second(self.crosswind))
+        .with_vertical_wind(Velocity::from_meters_per_second(self.vertical_wind))
+    }
+}
+
+/// The rotation of the earth: latitude and azimuth of the line of sight, rad.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EarthRotationInput {
+    /// Latitude, rad (positive north).
+    pub latitude: f64,
+    /// Azimuth of the line of sight (horizontal projection), rad clockwise
+    /// from true north.
+    pub azimuth: f64,
+}
+
+impl EarthRotationInput {
+    /// Builds the core value.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructor.
+    pub fn build(&self) -> Result<EarthRotation, BindingError> {
+        Ok(EarthRotation::new(
+            Angle::from_radians(self.latitude),
+            Angle::from_radians(self.azimuth),
+        )?)
+    }
+}
+
 /// A projectile: a drag model and either a ballistic coefficient (with an
 /// optional mass) or a mass, diameter and form factor.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -162,6 +414,9 @@ pub struct ProjectileInput {
     /// Form factor relative to the drag model.
     #[serde(default)]
     pub form_factor: Option<f64>,
+    /// Spin properties.
+    #[serde(default)]
+    pub spin: Option<SpinInput>,
 }
 
 impl ProjectileInput {
@@ -173,6 +428,14 @@ impl ProjectileInput {
     /// projectile in one of the two ways, and any error of the core
     /// constructors.
     pub fn build(&self) -> Result<Projectile<AnyDrag>, BindingError> {
+        let projectile = self.build_point_mass()?;
+        Ok(match &self.spin {
+            Some(spin) => projectile.with_spin(spin.build()?),
+            None => projectile,
+        })
+    }
+
+    fn build_point_mass(&self) -> Result<Projectile<AnyDrag>, BindingError> {
         let drag = self.drag.build()?;
         match (&self.ballistic_coefficient, self.diameter, self.form_factor) {
             (Some(bc), None, None) => {
@@ -541,6 +804,9 @@ pub enum IntegratorInput {
         /// Velocity tolerance, m/s.
         #[serde(default)]
         velocity_tolerance: Option<f64>,
+        /// Spin rate tolerance, rad/s.
+        #[serde(default)]
+        spin_tolerance: Option<f64>,
     },
     /// Fixed-step RK4.
     Fixed {
@@ -550,36 +816,35 @@ pub enum IntegratorInput {
 }
 
 impl IntegratorInput {
-    /// Builds the core integrator.
+    /// Builds the core integrator. Absent adaptive tolerances keep the
+    /// defaults of `AdaptiveTolerances`.
     ///
     /// # Errors
     ///
-    /// [`BindingError::InvalidInput`] if the core's default integrator is
-    /// not the adaptive method whose defaults the absent fields refer to.
+    /// None at present; the tolerances are validated when a trajectory is
+    /// computed.
     pub fn build(&self) -> Result<Integrator, BindingError> {
         match *self {
             Self::Adaptive {
                 relative_tolerance,
                 position_tolerance,
                 velocity_tolerance,
+                spin_tolerance,
             } => {
-                let Integrator::AdaptiveRungeKutta4 {
-                    relative_tolerance: default_relative,
-                    position_tolerance: default_position,
-                    velocity_tolerance: default_velocity,
-                } = Integrator::default()
-                else {
-                    return Err(invalid(
-                        "the default integrator has no adaptive tolerances; give all three",
-                    ));
-                };
-                Ok(Integrator::AdaptiveRungeKutta4 {
-                    relative_tolerance: relative_tolerance.unwrap_or(default_relative),
-                    position_tolerance: position_tolerance
-                        .map_or(default_position, Length::from_meters),
-                    velocity_tolerance: velocity_tolerance
-                        .map_or(default_velocity, Velocity::from_meters_per_second),
-                })
+                let mut tolerances = AdaptiveTolerances::default();
+                if let Some(x) = relative_tolerance {
+                    tolerances = tolerances.with_relative(x);
+                }
+                if let Some(x) = position_tolerance {
+                    tolerances = tolerances.with_position(Length::from_meters(x));
+                }
+                if let Some(x) = velocity_tolerance {
+                    tolerances = tolerances.with_velocity(Velocity::from_meters_per_second(x));
+                }
+                if let Some(x) = spin_tolerance {
+                    tolerances = tolerances.with_spin(AngularVelocity::from_radians_per_second(x));
+                }
+                Ok(Integrator::AdaptiveRungeKutta4(tolerances))
             }
             Self::Fixed { step } => Ok(Integrator::FixedRungeKutta4 {
                 step: Time::from_seconds(step),
@@ -632,6 +897,12 @@ pub struct ShotInput {
     /// Maximum number of integration steps.
     #[serde(default)]
     pub max_steps: Option<u64>,
+    /// The rotation of the earth (Coriolis acceleration).
+    #[serde(default)]
+    pub earth_rotation: Option<EarthRotationInput>,
+    /// Whether to apply the aerodynamic jump due to the wind at the muzzle.
+    #[serde(default)]
+    pub aerodynamic_jump: Option<bool>,
 }
 
 impl ShotInput {
@@ -680,6 +951,12 @@ impl ShotInput {
         }
         if let Some(n) = self.max_steps {
             shot = shot.with_max_steps(n);
+        }
+        if let Some(r) = &self.earth_rotation {
+            shot = shot.with_earth_rotation(r.build()?);
+        }
+        if let Some(jump) = self.aerodynamic_jump {
+            shot = shot.with_aerodynamic_jump(jump);
         }
         Ok(shot)
     }

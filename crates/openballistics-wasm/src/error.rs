@@ -59,10 +59,10 @@ pub struct ErrorObject {
     /// Description of the valid range.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected: Option<&'static str>,
-    /// What is wrong with a drag table.
+    /// What is wrong with a drag or coefficient table.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
-    /// Index of the offending drag table row.
+    /// Index of the offending table row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub row: Option<usize>,
     /// The Mach number requested.
@@ -98,6 +98,12 @@ pub struct ErrorObject {
     /// Smallest miss distance reached, m.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub residual: Option<f64>,
+    /// The projectile data a calculation needs but was not given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<&'static str>,
+    /// Gyroscopic stability factor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stability_factor: Option<f64>,
 }
 
 impl From<&BindingError> for ErrorObject {
@@ -213,6 +219,22 @@ impl From<&BindingError> for ErrorObject {
                 temperature: Some(temperature_k),
                 min: Some(min_k),
                 max: Some(max_k),
+                ..base
+            },
+            Error::InvalidCoefficientTable { reason, row } => Self {
+                kind: "InvalidCoefficientTable",
+                reason: Some(reason),
+                row: Some(row),
+                ..base
+            },
+            Error::MissingProjectileData { data } => Self {
+                kind: "MissingProjectileData",
+                data: Some(data),
+                ..base
+            },
+            Error::GyroscopicallyUnstable { stability_factor } => Self {
+                kind: "GyroscopicallyUnstable",
+                stability_factor: Some(stability_factor),
                 ..base
             },
             // A variant added to the core after this binding was written:

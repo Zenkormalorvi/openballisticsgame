@@ -10,7 +10,12 @@
  * - `InvalidInput`: an input object has a missing, unknown or mistyped
  *   field, or an inconsistent combination of fields.
  * - `InvalidParameter`: a value is outside its valid range.
- * - `InvalidDragTable`: a drag table failed validation.
+ * - `InvalidDragTable`, `InvalidCoefficientTable`: a drag or coefficient
+ *   table failed validation.
+ * - `MissingProjectileData`: a calculation needs projectile data (such as
+ *   a coefficient table) that were not given.
+ * - `GyroscopicallyUnstable`: the linear theory does not apply because
+ *   the projectile is gyroscopically unstable.
  * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
  *   `TemperatureOutOfRange`: a model was evaluated outside its range.
  * - `NotMovingDownrange`: the projectile stopped moving along the line of
@@ -61,6 +66,9 @@ export type ErrorDetails =
   | { readonly kind: "EventNotConverged"; readonly time: number }
   | { readonly kind: "ZeroNotConverged"; readonly residual: number }
   | { readonly kind: "LeadNotConverged"; readonly residual: number }
+  | { readonly kind: "InvalidCoefficientTable"; readonly reason: string; readonly row: number }
+  | { readonly kind: "MissingProjectileData"; readonly data: string }
+  | { readonly kind: "GyroscopicallyUnstable"; readonly stabilityFactor: number }
   | { readonly kind: "Other" };
 
 /** The kind of an error: a stable name. */
@@ -87,13 +95,15 @@ export class OpenBallisticsError extends Error {
 
 /**
  * An input object or value is invalid (kinds `InvalidInput`,
- * `InvalidParameter`, `InvalidDragTable`).
+ * `InvalidParameter`, `InvalidDragTable`, `InvalidCoefficientTable`,
+ * `MissingProjectileData`).
  */
 export class InvalidInputError extends OpenBallisticsError {}
 
 /**
  * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
- * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`).
+ * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`,
+ * `GyroscopicallyUnstable`).
  */
 export class OutOfRangeError extends OpenBallisticsError {}
 
@@ -127,6 +137,9 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   EventNotConverged: ConvergenceError,
   ZeroNotConverged: ConvergenceError,
   LeadNotConverged: ConvergenceError,
+  InvalidCoefficientTable: InvalidInputError,
+  MissingProjectileData: InvalidInputError,
+  GyroscopicallyUnstable: OutOfRangeError,
   Other: OpenBallisticsError,
 };
 

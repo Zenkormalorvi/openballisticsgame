@@ -213,3 +213,29 @@ export const fromFeetPerSecondPerFahrenheit = (value: number): number => value *
 /** (m/s)/K to feet per second per degree Fahrenheit. */
 export const toFeetPerSecondPerFahrenheit = (metersPerSecondPerKelvin: number): number =>
   metersPerSecondPerKelvin / (METERS_PER_FOOT * RANKINE_PER_KELVIN);
+
+// Moment of inertia (kg·m²).
+
+/** Pound (mass) square inches to kg·m² (exact). */
+export const fromPoundSquareInches = (value: number): number =>
+  value * (KILOGRAMS_PER_POUND * METERS_PER_INCH * METERS_PER_INCH);
+/** kg·m² to pound (mass) square inches. */
+export const toPoundSquareInches = (kilogramSquareMeters: number): number =>
+  kilogramSquareMeters / (KILOGRAMS_PER_POUND * METERS_PER_INCH * METERS_PER_INCH);
+/** Pound (mass) square feet to kg·m² (exact). */
+export const fromPoundSquareFeet = (value: number): number =>
+  value * (KILOGRAMS_PER_POUND * METERS_PER_FOOT * METERS_PER_FOOT);
+/** kg·m² to pound (mass) square feet. */
+export const toPoundSquareFeet = (kilogramSquareMeters: number): number =>
+  kilogramSquareMeters / (KILOGRAMS_PER_POUND * METERS_PER_FOOT * METERS_PER_FOOT);
+
+// Angular velocity (rad/s).
+
+/** Revolutions per minute to rad/s (2π/60 each, exact by definition). */
+export const fromRevolutionsPerMinute = (value: number): number => value * ((2 * Math.PI) / 60);
+/** rad/s to revolutions per minute. */
+export const toRevolutionsPerMinute = (radiansPerSecond: number): number => radiansPerSecond / ((2 * Math.PI) / 60);
+/** Revolutions per second to rad/s (2π each, exact by definition). */
+export const fromRevolutionsPerSecond = (value: number): number => value * (2 * Math.PI);
+/** rad/s to revolutions per second. */
+export const toRevolutionsPerSecond = (radiansPerSecond: number): number => radiansPerSecond / (2 * Math.PI);

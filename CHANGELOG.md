@@ -17,6 +17,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebAssembly bindings crate `openballistics-wasm` (not published).
 - Example program `export_reference` and TypeScript examples for Node and
   a browser bundle.
+- Earth rotation: `effects::EarthRotation` (latitude and azimuth of the
+  line of sight)
+  and `Shot::with_earth_rotation`, adding the Coriolis acceleration with the
+  full rotation vector (ω from WGS 84).
+- Spin and stability: the `stability` module with `CoefficientTable`,
+  `Twist`, `SpinProperties`, `AerodynamicCoefficients`,
+  `StabilityParameters`, `LinearStability` (gyroscopic and dynamic
+  stability factors, exact and first-order epicyclic modes, dynamic
+  stability criterion), `EpicyclicMode` and `linear_stability`;
+  `Projectile::with_spin`; `TrajectoryPoint::spin_rate`,
+  `gyroscopic_stability` and `dynamic_stability`, with the spin rate
+  integrated along the path.
+- Aerodynamic jump due to the wind at the muzzle:
+  `effects::aerodynamic_jump`, `MuzzleConditions`, `AerodynamicJump` and
+  `Shot::with_aerodynamic_jump`.
+- `MuzzleConditions`, `AerodynamicCoefficients`, `StabilityParameters`,
+  `AerodynamicJump` and `EpicyclicMode` are `#[non_exhaustive]`; build the
+  inputs with `MuzzleConditions::new` or `Default` and their `with_*`
+  methods.
+- The reported stability factors are absent (`None`) at points where a
+  coefficient table used only for them does not cover the Mach number
+  (tables are never extrapolated), where C_Mα is zero (S_g) or where the
+  damping term H is zero (S_d). The spin damping table must cover the
+  whole flight.
+- `MomentOfInertia` and `AngularVelocity` unit types.
+- Error variants `InvalidCoefficientTable`, `MissingProjectileData` and
+  `GyroscopicallyUnstable`.
+- In the JavaScript package: `earthRotation`, `aerodynamicJump` and
+  `projectile.spin` shot fields, `spinRate`, `gyroscopicStability` and
+  `dynamicStability` results, `linearStability`,
+  `linearStabilityFromParameters` and `aerodynamicJump` functions, and unit
+  helpers for moments of inertia and revolutions per minute.
+
+### Changed
+
+- Breaking: `Integrator::AdaptiveRungeKutta4` now holds an
+  `AdaptiveTolerances` value (`Integrator::AdaptiveRungeKutta4(tolerances)`)
+  instead of named fields. Build it with `AdaptiveTolerances::default()`
+  and `with_relative`, `with_position`, `with_velocity` and `with_spin`
+  (the new absolute tolerance for the spin rate, default 1e-9 rad/s); read
+  it with `relative`, `position`, `velocity` and `spin`. The struct is
+  `#[non_exhaustive]`, so later tolerances can be added without breaking
+  callers. The defaults are unchanged, and results without spin properties
+  are unchanged. With the `serde` feature, the serialized form of the
+  adaptive integrator changes accordingly (a nested tolerances object);
+  missing tolerance fields take their default values.
 
 ## [0.1.0] - 2026-11-29
 

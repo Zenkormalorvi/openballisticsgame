@@ -5,6 +5,8 @@
 //! Result objects returned to JavaScript, in SI units.
 
 use openballistics::atmosphere::Air;
+use openballistics::effects::AerodynamicJump;
+use openballistics::stability::{EpicyclicMode, LinearStability};
 use openballistics::trajectory::{Lead, TrajectoryPoint, ZeroSolution};
 use serde::Serialize;
 
@@ -33,6 +35,15 @@ pub struct TrajectoryPointOutput {
     /// Kinetic energy, J, when the mass is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub energy: Option<f64>,
+    /// Spin rate, rad/s, when it is integrated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spin_rate: Option<f64>,
+    /// Gyroscopic stability factor, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gyroscopic_stability: Option<f64>,
+    /// Dynamic stability factor, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dynamic_stability: Option<f64>,
 }
 
 impl From<&TrajectoryPoint> for TrajectoryPointOutput {
@@ -48,6 +59,9 @@ impl From<&TrajectoryPoint> for TrajectoryPointOutput {
             airspeed: p.airspeed.meters_per_second(),
             mach: p.mach,
             energy: p.energy.map(|e| e.joules()),
+            spin_rate: p.spin_rate.map(|w| w.radians_per_second()),
+            gyroscopic_stability: p.gyroscopic_stability,
+            dynamic_stability: p.dynamic_stability,
         }
     }
 }
@@ -114,6 +128,94 @@ impl From<Air> for AirOutput {
             density: a.density.kilograms_per_cubic_meter(),
             speed_of_sound: a.speed_of_sound.meters_per_second(),
             temperature: a.temperature.kelvin(),
+        }
+    }
+}
+
+/// One epicyclic mode: turning rate (rad per caliber) and damping
+/// exponent (per caliber).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpicyclicModeOutput {
+    /// Turning rate φ′, rad per caliber.
+    pub frequency: f64,
+    /// Damping exponent λ, per caliber.
+    pub damping: f64,
+}
+
+impl From<EpicyclicMode> for EpicyclicModeOutput {
+    fn from(m: EpicyclicMode) -> Self {
+        Self {
+            frequency: m.frequency,
+            damping: m.damping,
+        }
+    }
+}
+
+/// The linearized pitching and yawing motion at one state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinearStabilityOutput {
+    /// P.
+    pub spin_term: f64,
+    /// M.
+    pub overturning_term: f64,
+    /// H.
+    pub damping_term: f64,
+    /// T.
+    pub magnus_lift_term: f64,
+    /// S_g.
+    pub gyroscopic_stability: f64,
+    /// S_d.
+    pub dynamic_stability: f64,
+    /// The exact fast mode.
+    pub fast_mode: EpicyclicModeOutput,
+    /// The exact slow mode.
+    pub slow_mode: EpicyclicModeOutput,
+    /// The book's first-order fast mode, when P² > 4M.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approximate_fast_mode: Option<EpicyclicModeOutput>,
+    /// The book's first-order slow mode, when P² > 4M.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approximate_slow_mode: Option<EpicyclicModeOutput>,
+    /// McCoy's dynamic stability criterion.
+    pub dynamically_stable: bool,
+}
+
+impl From<LinearStability> for LinearStabilityOutput {
+    fn from(s: LinearStability) -> Self {
+        let approximate = s.approximate_modes().ok();
+        Self {
+            spin_term: s.spin_term,
+            overturning_term: s.overturning_term,
+            damping_term: s.damping_term,
+            magnus_lift_term: s.magnus_lift_term,
+            gyroscopic_stability: s.gyroscopic_stability,
+            dynamic_stability: s.dynamic_stability,
+            fast_mode: s.fast_mode.into(),
+            slow_mode: s.slow_mode.into(),
+            approximate_fast_mode: approximate.map(|(f, _)| f.into()),
+            approximate_slow_mode: approximate.map(|(_, sl)| sl.into()),
+            dynamically_stable: s.is_dynamically_stable(),
+        }
+    }
+}
+
+/// The aerodynamic jump, rad.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AerodynamicJumpOutput {
+    /// Vertical deflection, rad (positive up).
+    pub vertical: f64,
+    /// Horizontal deflection, rad (positive right).
+    pub horizontal: f64,
+}
+
+impl From<AerodynamicJump> for AerodynamicJumpOutput {
+    fn from(j: AerodynamicJump) -> Self {
+        Self {
+            vertical: j.vertical.radians(),
+            horizontal: j.horizontal.radians(),
         }
     }
 }

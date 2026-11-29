@@ -14,15 +14,20 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  type AerodynamicCoefficients,
   type DragModel,
   type Interpolation,
   type Shot,
+  type SpinProperties,
   VERSION,
+  aerodynamicJump,
   airAt,
   convertBallisticCoefficient,
   dragCoefficient,
   init,
   lead,
+  linearStability,
+  linearStabilityFromParameters,
   muzzleVelocityAt,
   trajectory,
   units,
@@ -126,6 +131,37 @@ const rifle: Shot = {
   muzzleVelocity: units.fromFeetPerSecond(2800),
   elevation: units.fromMoa(5),
   sightHeight: units.fromInches(1.5),
+};
+
+// The same arbitrary coefficient curves as the Rust example (not data for
+// any real bullet).
+const spin: SpinProperties = {
+  mass: units.fromGrains(168),
+  diameter: units.fromInches(0.308),
+  axialMomentOfInertia: units.fromPoundSquareInches(0.00025),
+  transverseMomentOfInertia: units.fromPoundSquareInches(0.0018),
+  twist: { length: units.fromInches(11), direction: "right" },
+  spinDamping: { points: [[0, -0.015], [1, -0.01], [3, -0.006]] },
+  overturningMoment: {
+    points: [
+      [0, 3.0],
+      [0.95, 3.45],
+      [1.2, 3.1],
+      [3, 2.5],
+    ],
+    interpolation: "linear",
+  },
+  liftForce: { points: [[0, 1.7], [1, 1.4], [3, 3.0]] },
+  pitchDamping: { points: [[0, 1.0], [1.2, -3.0], [3, -8.0]] },
+  magnusMoment: { points: [[0, -2.0], [3, -0.3]] },
+};
+
+const coefficients: AerodynamicCoefficients = {
+  drag: 0.33,
+  liftForce: 2.7,
+  overturningMoment: 2.6,
+  pitchDamping: -8.0,
+  magnusMoment: -0.2,
 };
 
 /** Each scenario computes the value the Rust example prints under its name. */
@@ -278,6 +314,42 @@ const scenarios: Record<string, () => unknown> = {
       },
       meters(500, 6),
     ),
+
+  spinRotationJump: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: table("monotoneCubic"),
+          mass: units.fromGrains(168),
+          diameter: units.fromInches(0.308),
+          formFactor: 1.05,
+          spin,
+        },
+        atmosphere: { kind: "standard" },
+        muzzleVelocity: units.fromFeetPerSecond(2650),
+        muzzleAltitude: 400,
+        wind: { kind: "constant", downrange: -1, vertical: 0.3, crossrange: 4.5 },
+        earthRotation: { latitude: units.fromDegrees(47), azimuth: units.fromDegrees(250) },
+        aerodynamicJump: true,
+        elevation: units.fromMilliradians(2.5),
+        sightHeight: units.fromInches(1.7),
+      },
+      meters(100, 10),
+    ),
+
+  linearStability: () => ({
+    state: linearStability(spin, coefficients, 1.2, 780, 17000),
+    unstable: linearStabilityFromParameters({
+      densityFactor: 2.1e-5,
+      axialInertiaFactor: 9.2,
+      transverseInertiaFactor: 1.24,
+      spinRatio: 0.05,
+      coefficients,
+    }),
+  }),
+
+  aerodynamicJump: () =>
+    aerodynamicJump(spin, { muzzleVelocity: 800, mach: 2.3, density: 1.2, crosswind: 4, verticalWind: -1.5 }),
 
   zero: () => zero(rifle, units.fromYards(100), { height: 0.01, windage: -0.005 }),
   zeroDefaultOffset: () => zero(rifle, 300),

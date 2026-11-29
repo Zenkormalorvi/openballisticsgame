@@ -67,6 +67,15 @@ describe("units", () => {
     expect(rel(units.toFeetPerSecondSquared(units.STANDARD_GRAVITY), 9.80665 / 0.3048)).toBeLessThan(1e-15);
   });
 
+  it("moment of inertia and angular velocity definitions", () => {
+    // 1 lb·in² = 0.453 592 37 kg × (0.0254 m)²; 1 lb·ft² = 144 lb·in²;
+    // 1 rev/min = 2π/60 rad/s.
+    expect(rel(units.fromPoundSquareInches(1), 0.45359237 * 0.0254 * 0.0254)).toBeLessThan(1e-15);
+    expect(rel(units.toPoundSquareInches(units.fromPoundSquareFeet(1)), 144)).toBeLessThan(1e-14);
+    expect(rel(units.fromRevolutionsPerMinute(60), 2 * Math.PI)).toBeLessThan(1e-15);
+    expect(rel(units.toRevolutionsPerSecond(2 * Math.PI), 1)).toBeLessThan(1e-15);
+  });
+
   it("round trips", () => {
     const x = 123.456789;
     const pairs: [(v: number) => number, (v: number) => number][] = [
@@ -78,6 +87,8 @@ describe("units", () => {
       [units.fromInchesOfMercury, units.toInchesOfMercury],
       [units.fromPoundsPerSquareInch, units.toPoundsPerSquareInch],
       [units.fromMilliseconds, units.toMilliseconds],
+      [units.fromPoundSquareInches, units.toPoundSquareInches],
+      [units.fromRevolutionsPerMinute, units.toRevolutionsPerMinute],
     ];
     for (const [from, to] of pairs) expect(rel(to(from(x)), x)).toBeLessThan(1e-15);
     expect(rel(units.toFahrenheit(units.fromFahrenheit(x)), x)).toBeLessThan(1e-14);

@@ -261,32 +261,14 @@ impl DragModel for DragTable {
         if !(mach.is_finite() && mach >= min && mach <= max) {
             return Err(self.out_of_range(mach));
         }
-        // Index of the interval [x_i, x_{i+1}] that contains `mach`. The
-        // partition point is the first index whose Mach exceeds `mach`; the
-        // last point belongs to the last interval.
-        let above = self.mach.partition_point(|&m| m <= mach);
-        let i = above
-            .saturating_sub(1)
-            .min(self.mach.len().saturating_sub(2));
-        let segment = (|| {
-            Some((
-                *self.mach.get(i)?,
-                *self.mach.get(i + 1)?,
-                *self.drag_coefficient.get(i)?,
-                *self.drag_coefficient.get(i + 1)?,
-                *self.slope.get(i)?,
-                *self.slope.get(i + 1)?,
-            ))
-        })();
-        let Some((x0, x1, y0, y1, d0, d1)) = segment else {
-            return Err(self.out_of_range(mach));
-        };
-        let h = x1 - x0;
-        let t = (mach - x0) / h;
-        Ok(match self.interpolation {
-            Interpolation::Linear => (1.0 - t) * y0 + t * y1,
-            Interpolation::MonotoneCubic => hermite(t, h, y0, y1, d0, d1),
-        })
+        interpolate(
+            &self.mach,
+            &self.drag_coefficient,
+            &self.slope,
+            self.interpolation,
+            mach,
+        )
+        .ok_or_else(|| self.out_of_range(mach))
     }
 
     fn mach_range(&self) -> (f64, f64) {
@@ -294,6 +276,42 @@ impl DragModel for DragTable {
         let max = self.mach.last().copied().unwrap_or(0.0);
         (min, max)
     }
+}
+
+/// Interpolates tabulated values `y` (with slopes `slope` for the cubic
+/// method) at `x`, which must lie within the first and last of the strictly
+/// increasing abscissae `xs`. Returns `None` if it does not or the slices
+/// do not match.
+pub(crate) fn interpolate(
+    xs: &[f64],
+    y: &[f64],
+    slope: &[f64],
+    interpolation: Interpolation,
+    x: f64,
+) -> Option<f64> {
+    let (min, max) = (*xs.first()?, *xs.last()?);
+    if !(x.is_finite() && x >= min && x <= max) {
+        return None;
+    }
+    // Index of the interval [x_i, x_{i+1}] that contains `x`. The
+    // partition point is the first index whose abscissa exceeds `x`; the
+    // last point belongs to the last interval.
+    let above = xs.partition_point(|&m| m <= x);
+    let i = above.saturating_sub(1).min(xs.len().saturating_sub(2));
+    let (x0, x1, y0, y1, d0, d1) = (
+        *xs.get(i)?,
+        *xs.get(i + 1)?,
+        *y.get(i)?,
+        *y.get(i + 1)?,
+        *slope.get(i)?,
+        *slope.get(i + 1)?,
+    );
+    let h = x1 - x0;
+    let t = (x - x0) / h;
+    Some(match interpolation {
+        Interpolation::Linear => (1.0 - t) * y0 + t * y1,
+        Interpolation::MonotoneCubic => hermite(t, h, y0, y1, d0, d1),
+    })
 }
 
 /// Evaluates the cubic Hermite polynomial on one interval.
@@ -377,7 +395,7 @@ fn validate(points: &[(f64, f64)]) -> Result<(), Error> {
 ///   and |d_0| > 3|δ_0|. The last point is treated the same way, mirrored.
 /// - Two points only: both slopes equal the single secant slope, so the
 ///   interpolant is the straight line.
-fn shape_preserving_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
+pub(crate) fn shape_preserving_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
     let secants: Vec<(f64, f64)> = x
         .windows(2)
         .zip(y.windows(2))

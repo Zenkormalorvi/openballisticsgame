@@ -647,6 +647,78 @@ impl TemperatureSensitivity {
     }
 }
 
+quantity!(
+    /// A moment of inertia (mass times the square of a length). Stored in
+    /// kilogram square metres.
+    ///
+    /// Projectile data are often given in pound square inches (lb·in²),
+    /// meaning pound mass times square inches.
+    MomentOfInertia,
+    from_kilogram_square_meters,
+    kilogram_square_meters,
+    "kilogram square metres"
+);
+
+impl MomentOfInertia {
+    /// Creates a moment of inertia from pound (mass) square inches
+    /// (exact: 0.453 592 37 kg × (0.0254 m)²).
+    #[must_use]
+    pub fn from_pound_square_inches(value: f64) -> Self {
+        Self(value * (KILOGRAMS_PER_POUND * METERS_PER_INCH * METERS_PER_INCH))
+    }
+    /// Returns the moment of inertia in pound (mass) square inches.
+    #[must_use]
+    pub fn pound_square_inches(self) -> f64 {
+        self.0 / (KILOGRAMS_PER_POUND * METERS_PER_INCH * METERS_PER_INCH)
+    }
+    /// Creates a moment of inertia from pound (mass) square feet
+    /// (exact: 0.453 592 37 kg × (0.3048 m)²).
+    #[must_use]
+    pub fn from_pound_square_feet(value: f64) -> Self {
+        Self(value * (KILOGRAMS_PER_POUND * METERS_PER_FOOT * METERS_PER_FOOT))
+    }
+    /// Returns the moment of inertia in pound (mass) square feet.
+    #[must_use]
+    pub fn pound_square_feet(self) -> f64 {
+        self.0 / (KILOGRAMS_PER_POUND * METERS_PER_FOOT * METERS_PER_FOOT)
+    }
+}
+
+quantity!(
+    /// An angular velocity, such as the spin rate of a projectile. Stored
+    /// in radians per second. Positive spin is clockwise seen from behind
+    /// (a right-hand twist).
+    AngularVelocity,
+    from_radians_per_second,
+    radians_per_second,
+    "radians per second"
+);
+
+impl AngularVelocity {
+    /// Creates an angular velocity from revolutions per minute
+    /// (exact by definition: 1 rev/min = 2π/60 rad/s).
+    #[must_use]
+    pub fn from_revolutions_per_minute(value: f64) -> Self {
+        Self(value * (2.0 * PI / 60.0))
+    }
+    /// Returns the angular velocity in revolutions per minute.
+    #[must_use]
+    pub fn revolutions_per_minute(self) -> f64 {
+        self.0 / (2.0 * PI / 60.0)
+    }
+    /// Creates an angular velocity from revolutions per second
+    /// (exact by definition: 1 rev/s = 2π rad/s).
+    #[must_use]
+    pub fn from_revolutions_per_second(value: f64) -> Self {
+        Self(value * (2.0 * PI))
+    }
+    /// Returns the angular velocity in revolutions per second.
+    #[must_use]
+    pub fn revolutions_per_second(self) -> f64 {
+        self.0 / (2.0 * PI)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

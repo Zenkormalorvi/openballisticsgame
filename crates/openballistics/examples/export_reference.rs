@@ -10,7 +10,7 @@
 //! tests describe the same scenarios with its own input objects, so the
 //! comparison also checks the conversion of every input kind.
 //!
-//! All values are printed in SI units (metres, seconds, radians, m/s, J,
+//! All values are printed in SI units (metres, seconds, radians, m/s, rad/s, J,
 //! kg/m³, K, kg/m²).
 //!
 //! Run with `cargo run --example export_reference`.
@@ -21,14 +21,19 @@ use openballistics::atmosphere::{
     UniformAtmosphere,
 };
 use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
+use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
+use openballistics::stability::{
+    AerodynamicCoefficients, CoefficientTable, LinearStability, SpinProperties,
+    StabilityParameters, Twist, linear_stability,
+};
 use openballistics::trajectory::{
-    BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity, Projectile,
-    RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity,
+    Projectile, RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, ZeroOffset,
     convert_ballistic_coefficient,
 };
 use openballistics::units::{
-    Acceleration, Angle, ArealDensity, Density, Length, Mass, Pressure, Temperature,
-    TemperatureSensitivity, Time, Velocity,
+    Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
+    Pressure, Temperature, TemperatureSensitivity, Time, Velocity,
 };
 use serde_json::{Map, Value, json};
 
@@ -71,6 +76,15 @@ fn points(table: &[TrajectoryPoint]) -> Value {
                 if let Some(e) = p.energy {
                     row.insert("energy".into(), json!(e.joules()));
                 }
+                if let Some(w) = p.spin_rate {
+                    row.insert("spinRate".into(), json!(w.radians_per_second()));
+                }
+                if let Some(x) = p.gyroscopic_stability {
+                    row.insert("gyroscopicStability".into(), json!(x));
+                }
+                if let Some(x) = p.dynamic_stability {
+                    row.insert("dynamicStability".into(), json!(x));
+                }
                 Value::Object(row)
             })
             .collect(),
@@ -109,6 +123,63 @@ fn rifle() -> Result<Shot<DragTable, ArmyStandardMetro>, Error> {
     )
     .with_elevation(Angle::from_moa(5.0))
     .with_sight_height(Length::from_inches(1.5)))
+}
+
+/// Arbitrary coefficient curves (not data for any real bullet), used only to
+/// exercise spin decay, stability and aerodynamic jump.
+fn spin_properties() -> Result<SpinProperties, Error> {
+    Ok(SpinProperties::new(
+        Mass::from_grains(168.0),
+        Length::from_inches(0.308),
+        MomentOfInertia::from_pound_square_inches(0.000_25),
+        MomentOfInertia::from_pound_square_inches(0.0018),
+        Twist::right_hand(Length::from_inches(11.0))?,
+    )?
+    .with_spin_damping(CoefficientTable::new(&[
+        (0.0, -0.015),
+        (1.0, -0.010),
+        (3.0, -0.006),
+    ])?)
+    .with_overturning_moment(CoefficientTable::with_interpolation(
+        &[(0.0, 3.0), (0.95, 3.45), (1.2, 3.1), (3.0, 2.5)],
+        Interpolation::Linear,
+    )?)
+    .with_lift_force(CoefficientTable::new(&[
+        (0.0, 1.7),
+        (1.0, 1.4),
+        (3.0, 3.0),
+    ])?)
+    .with_pitch_damping(CoefficientTable::new(&[
+        (0.0, 1.0),
+        (1.2, -3.0),
+        (3.0, -8.0),
+    ])?)
+    .with_magnus_moment(CoefficientTable::new(&[(0.0, -2.0), (3.0, -0.3)])?))
+}
+
+fn stability_json(s: &LinearStability) -> Value {
+    let mut v = json!({
+        "spinTerm": s.spin_term,
+        "overturningTerm": s.overturning_term,
+        "dampingTerm": s.damping_term,
+        "magnusLiftTerm": s.magnus_lift_term,
+        "gyroscopicStability": s.gyroscopic_stability,
+        "dynamicStability": s.dynamic_stability,
+        "fastMode": { "frequency": s.fast_mode.frequency, "damping": s.fast_mode.damping },
+        "slowMode": { "frequency": s.slow_mode.frequency, "damping": s.slow_mode.damping },
+        "dynamicallyStable": s.is_dynamically_stable(),
+    });
+    if let (Ok((f, sl)), Some(map)) = (s.approximate_modes(), v.as_object_mut()) {
+        map.insert(
+            "approximateFastMode".into(),
+            json!({ "frequency": f.frequency, "damping": f.damping }),
+        );
+        map.insert(
+            "approximateSlowMode".into(),
+            json!({ "frequency": sl.frequency, "damping": sl.damping }),
+        );
+    }
+    v
 }
 
 fn main() -> Result<(), Error> {
@@ -304,15 +375,87 @@ fn main() -> Result<(), Error> {
         StandardAtmosphere::new(),
         Velocity::from_meters_per_second(900.0),
     )
-    .with_integrator(Integrator::AdaptiveRungeKutta4 {
-        relative_tolerance: 1e-8,
-        position_tolerance: Length::from_meters(1e-6),
-        velocity_tolerance: Velocity::from_meters_per_second(1e-6),
-    })
+    .with_integrator(Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-8)
+            .with_position(Length::from_meters(1e-6))
+            .with_velocity(Velocity::from_meters_per_second(1e-6))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-6)),
+    ))
     .with_elevation(Angle::from_degrees(30.0));
     out.insert(
         "standardSteep".into(),
         trajectory(&shot, &meters(500.0, 6))?,
+    );
+
+    // Spin decay, stability, earth rotation and aerodynamic jump.
+    let projectile = Projectile::from_mass_and_diameter(
+        table(Interpolation::MonotoneCubic)?,
+        Mass::from_grains(168.0),
+        Length::from_inches(0.308),
+        1.05,
+    )?
+    .with_spin(spin_properties()?);
+    let shot = Shot::new(
+        projectile,
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(2650.0),
+    )
+    .with_muzzle_altitude(Length::from_meters(400.0))
+    .with_wind(Wind::new(
+        Velocity::from_meters_per_second(-1.0),
+        Velocity::from_meters_per_second(0.3),
+        Velocity::from_meters_per_second(4.5),
+    ))
+    .with_earth_rotation(EarthRotation::new(
+        Angle::from_degrees(47.0),
+        Angle::from_degrees(250.0),
+    )?)
+    .with_aerodynamic_jump(true)
+    .with_elevation(Angle::from_milliradians(2.5))
+    .with_sight_height(Length::from_inches(1.7));
+    out.insert(
+        "spinRotationJump".into(),
+        trajectory(&shot, &meters(100.0, 10))?,
+    );
+    let coefficients = AerodynamicCoefficients::default()
+        .with_drag(0.33)
+        .with_lift_force(2.7)
+        .with_overturning_moment(2.6)
+        .with_pitch_damping(-8.0)
+        .with_magnus_moment(-0.2);
+    let state = linear_stability(
+        &spin_properties()?,
+        &coefficients,
+        Density::from_kilograms_per_cubic_meter(1.2),
+        Velocity::from_meters_per_second(780.0),
+        AngularVelocity::from_radians_per_second(17_000.0),
+    )?;
+    let parameters = LinearStability::from_parameters(
+        &StabilityParameters::default()
+            .with_density_factor(2.1e-5)
+            .with_axial_inertia_factor(9.2)
+            .with_transverse_inertia_factor(1.24)
+            .with_spin_ratio(0.05)
+            .with_coefficients(coefficients),
+    )?;
+    out.insert(
+        "linearStability".into(),
+        json!({ "state": stability_json(&state), "unstable": stability_json(&parameters) }),
+    );
+    let jump = aerodynamic_jump(
+        &spin_properties()?,
+        &MuzzleConditions::new(
+            Velocity::from_meters_per_second(800.0),
+            2.3,
+            Density::from_kilograms_per_cubic_meter(1.2),
+        )
+        .with_crosswind(Velocity::from_meters_per_second(4.0))
+        .with_vertical_wind(Velocity::from_meters_per_second(-1.5)),
+    )?;
+    out.insert(
+        "aerodynamicJump".into(),
+        json!({ "vertical": jump.vertical.radians(), "horizontal": jump.horizontal.radians() }),
     );
 
     // Zeroing, zero ranges and lead with the rifle scenario.

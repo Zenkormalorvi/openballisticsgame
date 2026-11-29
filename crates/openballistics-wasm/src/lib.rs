@@ -37,7 +37,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::error::{BindingError, ErrorObject};
 use crate::input::{
-    AtmosphereInput, DragInput, MuzzleVelocityInput, ShotInput, ZeroOffsetInput, describe,
+    AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
+    ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput, describe,
 };
 use crate::value::Value;
 
@@ -167,6 +168,57 @@ pub fn air_at_js(atmosphere: JsValue, altitude: f64) -> Result<JsValue, JsValue>
 pub fn muzzle_velocity_at_js(relation: JsValue, temperature: f64) -> Result<JsValue, JsValue> {
     let relation: MuzzleVelocityInput = from_js("relation", relation)?;
     to_js(api::muzzle_velocity_at(&relation, temperature))
+}
+
+/// The linear stability theory for spin properties in a state: density
+/// (kg/m³), airspeed (m/s) and spin rate (rad/s). See
+/// `openballistics::stability::linear_stability`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = linearStability)]
+pub fn linear_stability_js(
+    spin: JsValue,
+    coefficients: JsValue,
+    density: f64,
+    airspeed: f64,
+    spin_rate: f64,
+) -> Result<JsValue, JsValue> {
+    let spin: SpinInput = from_js("spin", spin)?;
+    let coefficients: CoefficientsInput = from_js("coefficients", coefficients)?;
+    to_js(api::linear_stability(
+        &spin,
+        &coefficients,
+        density,
+        airspeed,
+        spin_rate,
+    ))
+}
+
+/// The linear stability theory for dimensionless inputs. See
+/// `openballistics::stability::LinearStability::from_parameters`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = linearStabilityFromParameters)]
+pub fn linear_stability_from_parameters_js(parameters: JsValue) -> Result<JsValue, JsValue> {
+    let parameters: StabilityParametersInput = from_js("parameters", parameters)?;
+    to_js(api::linear_stability_from_parameters(&parameters))
+}
+
+/// The aerodynamic jump due to the wind at the muzzle. See
+/// `openballistics::effects::aerodynamic_jump`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = aerodynamicJump)]
+pub fn aerodynamic_jump_js(spin: JsValue, conditions: JsValue) -> Result<JsValue, JsValue> {
+    let spin: SpinInput = from_js("spin", spin)?;
+    let conditions: MuzzleConditionsInput = from_js("conditions", conditions)?;
+    to_js(api::aerodynamic_jump(&spin, &conditions))
 }
 
 /// The version of the core library.

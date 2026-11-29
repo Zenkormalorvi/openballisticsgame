@@ -23,6 +23,18 @@ source and every numerical step under error control.
   range (segment boundaries landed on exactly), linear in height between
   given heights, or any custom model through a trait. Vertical wind is
   supported.
+- Earth rotation (`openballistics::effects`): the Coriolis acceleration
+  from the full rotation vector for a given latitude and azimuth of the
+  line of sight, at any elevation, switched on per shot.
+- Spin and stability (`openballistics::stability`): from the projectile's
+  mass, moments of inertia, twist and aerodynamic coefficient tables, the
+  spin rate is integrated along the path (spin damping at the local air
+  density, airspeed and Mach number), and each output point reports the
+  gyroscopic and dynamic stability factors of the linearized theory. A
+  function gives the full linear theory for one state, including the exact
+  epicyclic frequencies and damping exponents.
+- Aerodynamic jump due to the wind across the bore at the muzzle, applied
+  to the launch direction when switched on.
 - Lead on a target crossing the line of sight at constant speed.
 - Muzzle velocity from propellant temperature, from a user-supplied linear
   sensitivity or table.
@@ -198,7 +210,26 @@ humidity of that atmosphere.
 
 The point-mass model integrates McCoy's equations (8.1)–(8.6) with time as
 the independent variable. The model uses a flat earth with constant gravity;
-earth curvature, gravity variation and earth rotation are not included.
+earth curvature and gravity variation are not included. The Coriolis
+acceleration −2 Ω × V of the rotating earth (McCoy (8.27)) is added when a
+shot is given its latitude and the azimuth of its line of sight.
+
+### Spin, stability and aerodynamic jump
+
+A projectile may carry `SpinProperties`: mass, diameter, axial and
+transverse moments of inertia, rifling twist and Mach-dependent tables of
+the spin damping, overturning moment, lift force, pitch damping and Magnus
+moment coefficients. The spin rate starts at 2π V₀ per twist length and
+decays by the spin damping moment along the path (McCoy, Ch. 10, (10.39)).
+Each trajectory point then reports the gyroscopic stability factor
+S_g = P²/(4M) and the dynamic stability factor S_d = 2T/H of the linearized
+theory of yawing motion (McCoy (10.85), (10.107)). In the point-mass model
+these are outputs: the yaw itself does not act on the path.
+
+The aerodynamic jump due to a crosswind (or vertical wind) at the muzzle is
+McCoy's linear-theory result (12.93), J = −k_x² (C_Lα/C_Mα)(2π/n)(W_z/V₀)
+for a crosswind; when switched on it turns the launch direction. The lag
+drift of a crosswind is already part of the point-mass trajectory.
 
 ### Shot geometry
 
@@ -215,7 +246,8 @@ package's own files in Node, by `fetch` elsewhere, or from a URL or bytes
 you pass). Inputs and results are plain objects: a shot describes the
 projectile, atmosphere, wind, sight geometry and integrator, and
 `trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`,
-`convertBallisticCoefficient` and `muzzleVelocityAt` mirror the Rust
+`convertBallisticCoefficient`, `muzzleVelocityAt`, `linearStability`,
+`linearStabilityFromParameters` and `aerodynamicJump` mirror the Rust
 functions. Errors are thrown as `OpenBallisticsError` subclasses
 (`InvalidInputError`, `OutOfRangeError`, `ConvergenceError`,
 `TrajectoryError`) with a stable `kind` and the error's fields in `details`.
@@ -254,6 +286,13 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   for straight-line flight with drag.
 - Worked examples from McCoy, Ch. 8 (Figs. 8.3, 8.5, 8.6) are reproduced to
   the precision of the printed values.
+- Earth rotation is checked against the exact vacuum solution in the
+  rotating frame and against McCoy's flat-fire Coriolis results (Ch. 8,
+  §8.8), with the difference from the flat-fire approximation derived and
+  checked. Spin decay is checked against the closed form for constant
+  coefficients (McCoy (10.78)); the stability factors and epicyclic modes
+  reproduce McCoy's §10.11 example and Tables 10.2 and 10.3, and the
+  aerodynamic jump his crosswind example (Ch. 12).
 - The default integrator tolerance is tested against a much tighter reference
   and shown to keep integration error more than 100 times below the effect of
   a 1 ft/s change in muzzle velocity.
@@ -268,8 +307,12 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   verified independently before any real-world use.
 - Standard drag functions (G1, G7 and others) are not yet included; supply
   your own drag table.
-- Point-mass model only; no spin drift, Coriolis effect or aerodynamic jump
-  yet. Gravity is constant (no variation with latitude or altitude).
+- Point-mass model only; no spin drift (yaw of repose) yet. Gravity is
+  constant (no variation with latitude or altitude).
+- Stability factors and the aerodynamic jump come from the linearized
+  theory of yawing motion: small yaw and coefficients taken at their
+  small-yaw values. The aerodynamic jump needs a gyroscopically stable
+  projectile and returns an error otherwise. Canted fins are not modelled.
 - Humidity is handled by `SiteAtmosphere`; Army Standard Metro assumes its
   standard 78 % relative humidity. The speed of sound in humid air uses the
   ideal-gas mixture formulation of the standard atmospheres, which omits

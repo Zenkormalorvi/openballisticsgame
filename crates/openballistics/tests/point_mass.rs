@@ -10,9 +10,12 @@
 
 use openballistics::atmosphere::{ArmyStandardMetro, UniformAtmosphere};
 use openballistics::drag::{ConstantDrag, DragTable};
-use openballistics::trajectory::{BallisticCoefficient, Integrator, Projectile, Shot, Wind};
+use openballistics::trajectory::{
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Projectile, Shot, Wind,
+};
 use openballistics::units::{
-    Acceleration, Angle, ArealDensity, Density, Length, Temperature, Time, Velocity,
+    Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Temperature, Time,
+    Velocity,
 };
 
 fn vacuum() -> UniformAtmosphere {
@@ -41,11 +44,13 @@ fn bc(lb_per_in2: f64) -> BallisticCoefficient {
 /// solutions, so that integration error does not mask model error. The
 /// default integrator's own accuracy is tested separately.
 fn tight() -> Integrator {
-    Integrator::AdaptiveRungeKutta4 {
-        relative_tolerance: 1e-13,
-        position_tolerance: Length::from_meters(1e-12),
-        velocity_tolerance: Velocity::from_meters_per_second(1e-12),
-    }
+    Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-13)
+            .with_position(Length::from_meters(1e-12))
+            .with_velocity(Velocity::from_meters_per_second(1e-12))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-12)),
+    )
 }
 
 fn rel(a: f64, b: f64) -> f64 {
@@ -269,11 +274,13 @@ fn fixed_step_rk4_converges_at_fourth_order() {
 
 #[test]
 fn adaptive_default_matches_tight_reference() {
-    let reference = realistic_shot(Integrator::AdaptiveRungeKutta4 {
-        relative_tolerance: 1e-13,
-        position_tolerance: Length::from_meters(1e-12),
-        velocity_tolerance: Velocity::from_meters_per_second(1e-12),
-    })
+    let reference = realistic_shot(Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-13)
+            .with_position(Length::from_meters(1e-12))
+            .with_velocity(Velocity::from_meters_per_second(1e-12))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-12)),
+    ))
     .trajectory(&ranges_yd(1200))
     .unwrap();
     let default = realistic_shot(Integrator::default())

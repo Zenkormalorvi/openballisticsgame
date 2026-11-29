@@ -64,10 +64,74 @@ export type BallisticCoefficient =
     };
 
 /**
+ * A tabulated aerodynamic coefficient versus Mach number: `[mach,
+ * coefficient]` points with Mach numbers finite, non-negative and strictly
+ * increasing (at least two points). Values may have either sign. The table
+ * is never extrapolated: a Mach number outside it is an
+ * {@link OutOfRangeError}.
+ */
+export interface CoefficientTable {
+  /** `[mach, coefficient]` points. */
+  readonly points: readonly Pair[];
+  /** Interpolation method; default `"monotoneCubic"`. */
+  readonly interpolation?: Interpolation;
+}
+
+/** A rifling twist: barrel length per turn and direction. */
+export interface Twist {
+  /** Length of barrel per turn, m. */
+  readonly length: number;
+  /** `"right"` (clockwise seen from behind) or `"left"`. */
+  readonly direction: "right" | "left";
+}
+
+/**
+ * The physical properties and aerodynamic coefficients of a spinning
+ * projectile, for the spin rate and stability factors reported along the
+ * path and for the aerodynamic jump (R. L. McCoy, *Modern Exterior
+ * Ballistics*, Ch. 10 and 12). Coefficients follow the aeroballistic
+ * convention: `overturningMoment` positive when destabilizing,
+ * `pitchDamping` (C_Mq + C_Mα̇) negative when it damps.
+ *
+ * Each calculation needs some of the tables: spin decay `spinDamping`;
+ * gyroscopic stability also `overturningMoment`; dynamic stability
+ * `liftForce`, `pitchDamping` and `magnusMoment`; aerodynamic jump
+ * `liftForce` and `overturningMoment`.
+ *
+ * Tables should span the flight's Mach numbers and are never
+ * extrapolated. `spinDamping` enters the integrated state, so a flight
+ * that leaves it fails with an {@link OutOfRangeError}; where another table
+ * does not cover the Mach number, the stability factor it feeds is simply
+ * absent at that point.
+ */
+export interface SpinProperties {
+  /** Mass, kg. */
+  readonly mass: number;
+  /** Reference diameter, m. */
+  readonly diameter: number;
+  /** Axial moment of inertia I_x, kg·m². */
+  readonly axialMomentOfInertia: number;
+  /** Transverse moment of inertia I_y, kg·m². */
+  readonly transverseMomentOfInertia: number;
+  /** The rifling twist. */
+  readonly twist: Twist;
+  /** Spin damping moment coefficient C_lp. */
+  readonly spinDamping?: CoefficientTable;
+  /** Overturning moment coefficient C_Mα. */
+  readonly overturningMoment?: CoefficientTable;
+  /** Lift force coefficient C_Lα. */
+  readonly liftForce?: CoefficientTable;
+  /** Pitch damping moment coefficient sum C_Mq + C_Mα̇. */
+  readonly pitchDamping?: CoefficientTable;
+  /** Magnus moment coefficient C_Mpα. */
+  readonly magnusMoment?: CoefficientTable;
+}
+
+/**
  * A projectile for the point-mass model: a drag model and either a
  * ballistic coefficient (with an optional mass, used only for energy), or
  * a mass, reference diameter and form factor from which the ballistic
- * coefficient m / (i d²) is computed.
+ * coefficient m / (i d²) is computed. Optionally its spin properties.
  */
 export type Projectile =
   | {
@@ -77,6 +141,8 @@ export type Projectile =
       readonly mass?: number;
       readonly diameter?: undefined;
       readonly formFactor?: undefined;
+      /** Spin properties, for spin, stability and aerodynamic jump. */
+      readonly spin?: SpinProperties;
     }
   | {
       readonly drag: DragModel;
@@ -90,6 +156,8 @@ export type Projectile =
        * the projectile's own drag curve).
        */
       readonly formFactor: number;
+      /** Spin properties, for spin, stability and aerodynamic jump. */
+      readonly spin?: SpinProperties;
     };
 
 /**
@@ -210,7 +278,7 @@ export type Wind =
  *
  * - `adaptive` (the default): step-doubling error control. Omitted
  *   tolerances keep the library defaults (relative 1e-10, position 1e-9 m,
- *   velocity 1e-9 m/s).
+ *   velocity 1e-9 m/s, spin rate 1e-9 rad/s).
  * - `fixed`: a fixed time step in seconds, with no error control.
  */
 export type Integrator =
@@ -222,6 +290,8 @@ export type Integrator =
       readonly positionTolerance?: number;
       /** Absolute tolerance for velocity components, m/s. */
       readonly velocityTolerance?: number;
+      /** Absolute tolerance for the spin rate, rad/s. */
+      readonly spinTolerance?: number;
     }
   | {
       readonly kind: "fixed";
@@ -263,6 +333,32 @@ export interface Shot {
   readonly integrator?: Integrator;
   /** Maximum number of integration steps. Default 10,000,000. */
   readonly maxSteps?: number;
+  /**
+   * The rotation of the earth: adds the Coriolis acceleration −2 Ω × V with
+   * the full rotation vector (McCoy (8.27)). Default: off.
+   */
+  readonly earthRotation?: EarthRotation;
+  /**
+   * Turns the launch direction by the aerodynamic jump due to the wind at
+   * the muzzle (see {@link aerodynamicJump}). Needs `projectile.spin` with
+   * `liftForce` and `overturningMoment`. Default false.
+   */
+  readonly aerodynamicJump?: boolean;
+}
+
+/**
+ * The firing point's latitude and the azimuth of the line of sight, for the rotation of
+ * the earth. The earth's angular velocity is ω = 7.292115e-5 rad/s
+ * (WGS 84).
+ */
+export interface EarthRotation {
+  /** Latitude, rad (positive north, −π/2 to π/2). */
+  readonly latitude: number;
+  /**
+   * Azimuth of the line of sight (its horizontal projection), rad
+   * clockwise from true north.
+   */
+  readonly azimuth: number;
 }
 
 /** One row of a trajectory table. */
@@ -287,6 +383,21 @@ export interface TrajectoryPoint {
   readonly mach: number;
   /** Kinetic energy, J; present only when the projectile mass is known. */
   readonly energy?: number;
+  /** Spin rate, rad/s; present when `projectile.spin` has `spinDamping`. */
+  readonly spinRate?: number;
+  /**
+   * Gyroscopic stability factor S_g = P²/(4M) (McCoy (10.85)); negative for
+   * a statically stable projectile (C_Mα < 0). Present when the spin rate
+   * is integrated and `overturningMoment` covers this Mach number with a
+   * nonzero value (not in a vacuum).
+   */
+  readonly gyroscopicStability?: number;
+  /**
+   * Dynamic stability factor S_d = 2T/H (McCoy (10.107)); present when
+   * `liftForce`, `pitchDamping` and `magnusMoment` cover this Mach number
+   * and H is nonzero (not in a vacuum).
+   */
+  readonly dynamicStability?: number;
 }
 
 /** The desired point of impact relative to the line of sight, m. */
@@ -345,3 +456,87 @@ export type MuzzleVelocityRelation =
       readonly sensitivity: number;
     }
   | { readonly kind: "table"; readonly points: readonly Pair[] };
+
+/** Aerodynamic coefficients at one Mach number (dimensionless). */
+export interface AerodynamicCoefficients {
+  /** Drag force coefficient C_D. */
+  readonly drag: number;
+  /** Lift force coefficient C_Lα. */
+  readonly liftForce: number;
+  /** Overturning moment coefficient C_Mα (positive when destabilizing). */
+  readonly overturningMoment: number;
+  /** Pitch damping moment coefficient sum C_Mq + C_Mα̇. */
+  readonly pitchDamping: number;
+  /** Magnus moment coefficient C_Mpα. */
+  readonly magnusMoment: number;
+}
+
+/** The dimensionless inputs of the linear stability theory. */
+export interface StabilityParameters {
+  /** ρ S d / (2m) with S = π d²/4. */
+  readonly densityFactor: number;
+  /** m d² / I_x. */
+  readonly axialInertiaFactor: number;
+  /** m d² / I_y. */
+  readonly transverseInertiaFactor: number;
+  /** Spin ratio p d / V, rad per caliber (positive for right-hand spin). */
+  readonly spinRatio: number;
+  /** The coefficients. */
+  readonly coefficients: AerodynamicCoefficients;
+}
+
+/** One epicyclic mode of the yawing motion, ξ ∝ e^{(λ + iφ′)s}. */
+export interface EpicyclicMode {
+  /** Turning rate φ′, rad per caliber of path. */
+  readonly frequency: number;
+  /** Damping exponent λ, per caliber (negative when the mode decays). */
+  readonly damping: number;
+}
+
+/** The linearized pitching and yawing motion at one state (McCoy Ch. 10). */
+export interface LinearStability {
+  /** P = (I_x/I_y)(p d/V). */
+  readonly spinTerm: number;
+  /** M = k_y⁻² C*_Mα. */
+  readonly overturningTerm: number;
+  /** H = C*_Lα − C*_D − k_y⁻² (C*_Mq + C*_Mα̇). */
+  readonly dampingTerm: number;
+  /** T = C*_Lα + k_x⁻² C*_Mpα. */
+  readonly magnusLiftTerm: number;
+  /** Gyroscopic stability factor S_g = P²/(4M). */
+  readonly gyroscopicStability: number;
+  /** Dynamic stability factor S_d = 2T/H. */
+  readonly dynamicStability: number;
+  /** The fast mode: exact root of the characteristic equation. */
+  readonly fastMode: EpicyclicMode;
+  /** The slow mode: exact root of the characteristic equation. */
+  readonly slowMode: EpicyclicMode;
+  /** The book's first-order fast mode (10.102)/(10.104); absent if P² ≤ 4M. */
+  readonly approximateFastMode?: EpicyclicMode;
+  /** The book's first-order slow mode (10.103)/(10.105); absent if P² ≤ 4M. */
+  readonly approximateSlowMode?: EpicyclicMode;
+  /** McCoy's criterion: H > 0 and 4M < P² S_d (2 − S_d). */
+  readonly dynamicallyStable: boolean;
+}
+
+/** The conditions at the muzzle that determine the aerodynamic jump. */
+export interface MuzzleConditions {
+  /** Muzzle velocity, m/s. */
+  readonly muzzleVelocity: number;
+  /** Mach number at the muzzle. */
+  readonly mach: number;
+  /** Air density, kg/m³. */
+  readonly density: number;
+  /** Wind across the bore toward the rifle's right, m/s. Default 0. */
+  readonly crosswind?: number;
+  /** Wind across the bore toward the rifle's top, m/s. Default 0. */
+  readonly verticalWind?: number;
+}
+
+/** The aerodynamic jump: deflection of the line of departure, rad. */
+export interface AerodynamicJump {
+  /** Toward the rifle's top, rad (positive up). */
+  readonly vertical: number;
+  /** Toward the rifle's right, rad (positive right). */
+  readonly horizontal: number;
+}

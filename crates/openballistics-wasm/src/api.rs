@@ -10,12 +10,22 @@ use alloc::vec::Vec;
 
 use openballistics::atmosphere::Atmosphere;
 use openballistics::drag::DragModel;
+use openballistics::effects::aerodynamic_jump as core_jump;
+use openballistics::stability::{LinearStability, linear_stability as core_linear_stability};
 use openballistics::trajectory::convert_ballistic_coefficient as core_convert;
-use openballistics::units::{ArealDensity, Length, Temperature, Velocity};
+use openballistics::units::{
+    AngularVelocity, ArealDensity, Density, Length, Temperature, Velocity,
+};
 
 use crate::error::BindingError;
-use crate::input::{AtmosphereInput, DragInput, MuzzleVelocityInput, ShotInput, ZeroOffsetInput};
-use crate::output::{AirOutput, LeadOutput, TrajectoryPointOutput, ZeroSolutionOutput};
+use crate::input::{
+    AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
+    ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
+};
+use crate::output::{
+    AerodynamicJumpOutput, AirOutput, LeadOutput, LinearStabilityOutput, TrajectoryPointOutput,
+    ZeroSolutionOutput,
+};
 
 /// The trajectory at distances `ranges` (m) along the line of sight.
 ///
@@ -138,4 +148,50 @@ pub fn muzzle_velocity_at(
         .build()?
         .at(Temperature::from_kelvin(temperature))?
         .meters_per_second())
+}
+
+/// The linear stability theory for spin properties in a state: density
+/// (kg/m³), airspeed (m/s) and spin rate (rad/s).
+///
+/// # Errors
+///
+/// Any error building the spin properties or of the core function.
+pub fn linear_stability(
+    spin: &SpinInput,
+    coefficients: &CoefficientsInput,
+    density: f64,
+    airspeed: f64,
+    spin_rate: f64,
+) -> Result<LinearStabilityOutput, BindingError> {
+    Ok(core_linear_stability(
+        &spin.build()?,
+        &coefficients.build(),
+        Density::from_kilograms_per_cubic_meter(density),
+        Velocity::from_meters_per_second(airspeed),
+        AngularVelocity::from_radians_per_second(spin_rate),
+    )?
+    .into())
+}
+
+/// The linear stability theory for dimensionless inputs.
+///
+/// # Errors
+///
+/// Any error of the core function.
+pub fn linear_stability_from_parameters(
+    parameters: &StabilityParametersInput,
+) -> Result<LinearStabilityOutput, BindingError> {
+    Ok(LinearStability::from_parameters(&parameters.build())?.into())
+}
+
+/// The aerodynamic jump due to the wind at the muzzle, rad.
+///
+/// # Errors
+///
+/// Any error building the spin properties or of the core function.
+pub fn aerodynamic_jump(
+    spin: &SpinInput,
+    conditions: &MuzzleConditionsInput,
+) -> Result<AerodynamicJumpOutput, BindingError> {
+    Ok(core_jump(&spin.build()?, &conditions.build())?.into())
 }

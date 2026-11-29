@@ -16,8 +16,11 @@ import {
   OutOfRangeError,
   type Shot,
   TrajectoryError,
+  type SpinProperties,
+  aerodynamicJump,
   airAt,
   dragCoefficient,
+  linearStabilityFromParameters,
   init,
   lead,
   muzzleVelocityAt,
@@ -191,5 +194,68 @@ describe("trajectory and convergence", () => {
   it("rejects lead for a canted rifle", () => {
     const details = expectKind(thrownBy(() => lead({ ...shot, cant: 0.1 }, 300, 2)), InvalidInputError, "InvalidParameter");
     expect(details.parameter).toBe("cant");
+  });
+});
+
+describe("spin and stability", () => {
+  const spin: SpinProperties = {
+    mass: 0.0109,
+    diameter: 0.0078232,
+    axialMomentOfInertia: 7.2e-8,
+    transverseMomentOfInertia: 5.4e-7,
+    twist: { length: 0.3048, direction: "right" },
+    liftForce: { points: [[0, 1.7], [3, 2.8]] },
+    overturningMoment: { points: [[0, 3.0], [3, 2.6]] },
+  };
+  const conditions = { muzzleVelocity: 800, mach: 2.3, density: 1.2, crosswind: 4 };
+
+  it("reports missing coefficient tables", () => {
+    const { liftForce: _liftForce, ...noLift } = spin;
+    const details = expectKind(
+      thrownBy(() => aerodynamicJump(noLift, conditions)),
+      InvalidInputError,
+      "MissingProjectileData",
+    );
+    expect(details.data).toContain("lift");
+  });
+
+  it("reports an invalid coefficient table", () => {
+    const details = expectKind(
+      thrownBy(() => aerodynamicJump({ ...spin, liftForce: { points: [[0, 1.7]] } }, conditions)),
+      InvalidInputError,
+      "InvalidCoefficientTable",
+    );
+    expect(details.row).toBe(0);
+  });
+
+  it("reports a gyroscopically unstable projectile", () => {
+    const details = expectKind(
+      thrownBy(() => aerodynamicJump({ ...spin, twist: { length: 1.5, direction: "right" } }, conditions)),
+      OutOfRangeError,
+      "GyroscopicallyUnstable",
+    );
+    expect(details.stabilityFactor).toBeLessThan(1);
+  });
+
+  it("rejects an unknown twist direction", () => {
+    const twist = { length: 0.3, direction: "clockwise" } as unknown as SpinProperties["twist"];
+    expectKind(thrownBy(() => aerodynamicJump({ ...spin, twist }, conditions)), InvalidInputError, "InvalidInput");
+  });
+
+  it("rejects a zero overturning moment", () => {
+    const details = expectKind(
+      thrownBy(() =>
+        linearStabilityFromParameters({
+          densityFactor: 2e-5,
+          axialInertiaFactor: 9,
+          transverseInertiaFactor: 1.2,
+          spinRatio: 0.16,
+          coefficients: { drag: 0.3, liftForce: 2.7, overturningMoment: 0, pitchDamping: -8, magnusMoment: 0 },
+        }),
+      ),
+      InvalidInputError,
+      "InvalidParameter",
+    );
+    expect(details.parameter).toBe("overturning moment coefficient");
   });
 });

@@ -121,6 +121,26 @@ pub enum Error {
         /// Highest tabulated temperature, in kelvin.
         max_k: f64,
     },
+    /// An aerodynamic coefficient table failed validation.
+    InvalidCoefficientTable {
+        /// What is wrong with the table.
+        reason: &'static str,
+        /// Index of the first offending row, where one applies.
+        row: usize,
+    },
+    /// A requested calculation needs projectile data that were not given
+    /// (for example a coefficient table).
+    MissingProjectileData {
+        /// What is missing.
+        data: &'static str,
+    },
+    /// The projectile is gyroscopically unstable (gyroscopic stability
+    /// factor at most 1 with a destabilizing overturning moment), so a
+    /// result of the linearized theory of yawing motion does not exist.
+    GyroscopicallyUnstable {
+        /// The gyroscopic stability factor S_g.
+        stability_factor: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -192,6 +212,17 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "temperature {temperature_k} K is outside the table's range [{min_k} K, {max_k} K]"
+            ),
+            Self::InvalidCoefficientTable { reason, row } => {
+                write!(f, "invalid coefficient table at row {row}: {reason}")
+            }
+            Self::MissingProjectileData { data } => write!(
+                f,
+                "this calculation needs {data}, which the projectile description does not give"
+            ),
+            Self::GyroscopicallyUnstable { stability_factor } => write!(
+                f,
+                "the projectile is gyroscopically unstable (stability factor {stability_factor}, must exceed 1); the linearized theory does not apply"
             ),
         }
     }

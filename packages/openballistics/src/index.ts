@@ -19,12 +19,18 @@
 import wasmInit, * as wasm from "../wasm/openballistics_wasm.js";
 import { OpenBallisticsError, fromThrown } from "./errors.js";
 import type {
+  AerodynamicCoefficients,
+  AerodynamicJump,
   Air,
   Atmosphere,
   DragModel,
   Lead,
+  LinearStability,
+  MuzzleConditions,
   MuzzleVelocityRelation,
   Shot,
+  SpinProperties,
+  StabilityParameters,
   TrajectoryPoint,
   ZeroOffset,
   ZeroSolution,
@@ -142,7 +148,9 @@ function call<T>(f: () => unknown): T {
  * *Modern Exterior Ballistics*, Ch. 8, §8.2 (drag, gravity and wind in
  * three dimensions, at any elevation), integrated with fourth-order
  * Runge–Kutta. Each requested range is landed on exactly, not
- * interpolated. The model uses a flat earth with constant gravity.
+ * interpolated. The model uses a flat earth with constant gravity; the
+ * Coriolis acceleration of the rotating earth, the spin rate and stability
+ * factors, and the aerodynamic jump are added when the shot asks for them.
  *
  * @param shot - The shot.
  * @param ranges - Distances along the line of sight, m: finite,
@@ -266,6 +274,65 @@ export function airAt(atmosphere: Atmosphere, altitude: number): Air {
  */
 export function muzzleVelocityAt(relation: MuzzleVelocityRelation, temperature: number): number {
   return call(() => wasm.muzzleVelocityAt(relation, temperature));
+}
+
+/**
+ * The linearized pitching and yawing motion (R. L. McCoy, *Modern Exterior
+ * Ballistics*, Ch. 10) of a projectile in a given state: gyroscopic and
+ * dynamic stability factors S_g = P²/(4M) (10.85) and S_d = 2T/H (10.107),
+ * and the epicyclic modes, exact (10.96)/(10.97) and in the book's
+ * first-order form (10.102)–(10.105). A result of the linear theory:
+ * small yaw and coefficients constant near the state.
+ *
+ * @param spin - The projectile's spin properties (the coefficient tables
+ *   are not used here).
+ * @param coefficients - The aerodynamic coefficients at the current Mach
+ *   number.
+ * @param density - Air density, kg/m³.
+ * @param airspeed - Speed relative to the air, m/s.
+ * @param spinRate - Spin rate, rad/s (positive for right-hand spin).
+ * @returns The stability quantities.
+ * @throws {@link InvalidInputError} for invalid input or a zero
+ *   overturning moment or damping term.
+ */
+export function linearStability(
+  spin: SpinProperties,
+  coefficients: AerodynamicCoefficients,
+  density: number,
+  airspeed: number,
+  spinRate: number,
+): LinearStability {
+  return call(() => wasm.linearStability(spin, coefficients, density, airspeed, spinRate));
+}
+
+/**
+ * {@link linearStability} for dimensionless inputs, such as the rounded
+ * values printed in a worked example.
+ *
+ * @param parameters - ρSd/2m, m d²/I_x, m d²/I_y, p d/V and the coefficients.
+ * @returns The stability quantities.
+ * @throws {@link InvalidInputError} for invalid input.
+ */
+export function linearStabilityFromParameters(parameters: StabilityParameters): LinearStability {
+  return call(() => wasm.linearStabilityFromParameters(parameters));
+}
+
+/**
+ * The aerodynamic jump due to the wind across the bore at the muzzle,
+ * from the linear theory of McCoy, Ch. 12, §12.9:
+ * J_A = i k_x² (C_Lα/C_Mα)(2π/n) ξ₀ with ξ₀ = (W_up + i W_z)/V₀ ((12.93),
+ * (12.98)); for a right-hand twist a wind from the left throws the bullet
+ * down. The lag drift of the crosswind is part of the trajectory itself.
+ *
+ * @param spin - Spin properties with `liftForce` and `overturningMoment`.
+ * @param conditions - Muzzle velocity, Mach number, density and wind.
+ * @returns The jump angles, rad.
+ * @throws {@link InvalidInputError} if data are missing or invalid,
+ *   {@link OutOfRangeError} if the Mach number is outside a table or the
+ *   projectile is gyroscopically unstable at the muzzle.
+ */
+export function aerodynamicJump(spin: SpinProperties, conditions: MuzzleConditions): AerodynamicJump {
+  return call(() => wasm.aerodynamicJump(spin, conditions));
 }
 
 /**

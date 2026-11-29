@@ -9,10 +9,17 @@
 //! result of the same shot built with the core API, and malformed input
 //! must be rejected.
 
-use openballistics::atmosphere::{Humidity, SiteAtmosphere, SiteConditions};
+use openballistics::atmosphere::{Humidity, SiteAtmosphere, SiteConditions, StandardAtmosphere};
 use openballistics::drag::{DragTable, Interpolation};
-use openballistics::trajectory::{BallisticCoefficient, Projectile, Shot, Wind, ZeroOffset};
-use openballistics::units::{Angle, ArealDensity, Length, Mass, Pressure, Temperature, Velocity};
+use openballistics::effects::EarthRotation;
+use openballistics::stability::{CoefficientTable, SpinProperties, Twist};
+use openballistics::trajectory::{
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Projectile, Shot, Wind, ZeroOffset,
+};
+use openballistics::units::{
+    Angle, AngularVelocity, ArealDensity, Length, Mass, MomentOfInertia, Pressure, Temperature,
+    Velocity,
+};
 use openballistics_wasm::api;
 use openballistics_wasm::error::{BindingError, ErrorObject};
 use openballistics_wasm::input::{ShotInput, ZeroOffsetInput};
@@ -150,4 +157,131 @@ fn core_errors_keep_their_kind_and_fields() {
     assert_eq!(object.parameter, Some("muzzle velocity"));
     assert_eq!(object.value, Some(-1.0));
     assert_eq!(object.message, error.to_string());
+}
+
+const SPIN_SHOT: &str = r#"{
+    "projectile": {
+        "drag": { "kind": "table", "points": [[0, 0.14], [1, 0.43], [2.5, 0.32]] },
+        "mass": 0.0109,
+        "diameter": 0.0078232,
+        "formFactor": 1.0,
+        "spin": {
+            "mass": 0.0109,
+            "diameter": 0.0078232,
+            "axialMomentOfInertia": 7.2e-8,
+            "transverseMomentOfInertia": 5.4e-7,
+            "twist": { "length": 0.3048, "direction": "right" },
+            "spinDamping": { "points": [[0, -0.015], [2.5, -0.007]] },
+            "overturningMoment": { "points": [[0, 3.0], [2.5, 2.6]], "interpolation": "linear" },
+            "liftForce": { "points": [[0, 1.7], [2.5, 2.8]] },
+            "pitchDamping": { "points": [[0, 1.2], [1.2, -3.6], [2.5, -8.2]] },
+            "magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] }
+        }
+    },
+    "atmosphere": { "kind": "standard" },
+    "muzzleVelocity": 800,
+    "elevation": 0.002,
+    "wind": { "kind": "constant", "crossrange": 4, "vertical": 0.5 },
+    "earthRotation": { "latitude": 0.8, "azimuth": 1.2 },
+    "aerodynamicJump": true,
+    "integrator": { "kind": "adaptive", "spinTolerance": 1e-8 }
+}"#;
+
+fn core_spin_shot() -> Shot<DragTable, StandardAtmosphere> {
+    let drag = DragTable::new(&[(0.0, 0.14), (1.0, 0.43), (2.5, 0.32)]).unwrap();
+    let d = Length::from_meters(0.007_823_2);
+    let m = Mass::from_kilograms(0.0109);
+    let spin = SpinProperties::new(
+        m,
+        d,
+        MomentOfInertia::from_kilogram_square_meters(7.2e-8),
+        MomentOfInertia::from_kilogram_square_meters(5.4e-7),
+        Twist::right_hand(Length::from_meters(0.3048)).unwrap(),
+    )
+    .unwrap()
+    .with_spin_damping(CoefficientTable::new(&[(0.0, -0.015), (2.5, -0.007)]).unwrap())
+    .with_overturning_moment(
+        CoefficientTable::with_interpolation(&[(0.0, 3.0), (2.5, 2.6)], Interpolation::Linear)
+            .unwrap(),
+    )
+    .with_lift_force(CoefficientTable::new(&[(0.0, 1.7), (2.5, 2.8)]).unwrap())
+    .with_pitch_damping(CoefficientTable::new(&[(0.0, 1.2), (1.2, -3.6), (2.5, -8.2)]).unwrap())
+    .with_magnus_moment(CoefficientTable::new(&[(0.0, -2.6), (2.5, -0.3)]).unwrap());
+    let projectile = Projectile::from_mass_and_diameter(drag, m, d, 1.0)
+        .unwrap()
+        .with_spin(spin);
+    Shot::new(
+        projectile,
+        StandardAtmosphere::new(),
+        Velocity::from_meters_per_second(800.0),
+    )
+    .with_elevation(Angle::from_radians(0.002))
+    .with_wind(Wind::new(
+        Velocity::from_meters_per_second(0.0),
+        Velocity::from_meters_per_second(0.5),
+        Velocity::from_meters_per_second(4.0),
+    ))
+    .with_earth_rotation(
+        EarthRotation::new(Angle::from_radians(0.8), Angle::from_radians(1.2)).unwrap(),
+    )
+    .with_aerodynamic_jump(true)
+    // The input gives only the spin tolerance; the others keep the
+    // documented defaults.
+    .with_integrator(Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-10)
+            .with_position(Length::from_meters(1e-9))
+            .with_velocity(Velocity::from_meters_per_second(1e-9))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-8)),
+    ))
+}
+
+#[test]
+fn spin_shot_equals_the_core_result() {
+    let input: ShotInput = read(SPIN_SHOT).unwrap();
+    let ranges = [0.0, 200.0, 600.0];
+    let bound = api::trajectory(&input, &ranges).unwrap();
+    let ranges: Vec<Length> = ranges.iter().map(|&r| Length::from_meters(r)).collect();
+    let core = core_spin_shot().trajectory(&ranges).unwrap();
+    assert_eq!(bound.len(), core.len());
+    for (b, c) in bound.iter().zip(&core) {
+        assert_eq!(b.time.to_bits(), c.time.seconds().to_bits());
+        assert_eq!(b.height.to_bits(), c.height.meters().to_bits());
+        assert_eq!(b.windage.to_bits(), c.windage.meters().to_bits());
+        assert_eq!(
+            b.spin_rate.map(f64::to_bits),
+            c.spin_rate.map(|w| w.radians_per_second().to_bits())
+        );
+        assert_eq!(
+            b.gyroscopic_stability.map(f64::to_bits),
+            c.gyroscopic_stability.map(f64::to_bits)
+        );
+        assert_eq!(
+            b.dynamic_stability.map(f64::to_bits),
+            c.dynamic_stability.map(f64::to_bits)
+        );
+        assert!(b.spin_rate.is_some() && b.dynamic_stability.is_some());
+    }
+}
+
+#[test]
+fn spin_errors_keep_their_kind_and_fields() {
+    let no_lift = SPIN_SHOT.replace(r#""liftForce": { "points": [[0, 1.7], [2.5, 2.8]] },"#, "");
+    let input: ShotInput = read(&no_lift).unwrap();
+    let error = api::trajectory(&input, &[100.0]).unwrap_err();
+    let object = ErrorObject::from(&error);
+    assert_eq!(object.kind, "MissingProjectileData");
+    assert!(object.data.is_some());
+    let bad_table = SPIN_SHOT.replace("[[0, -0.015], [2.5, -0.007]]", "[[0, -0.015]]");
+    let input: ShotInput = read(&bad_table).unwrap();
+    let object = ErrorObject::from(&api::trajectory(&input, &[100.0]).unwrap_err());
+    assert_eq!(object.kind, "InvalidCoefficientTable");
+    assert_eq!(object.row, Some(0));
+    let slow = SPIN_SHOT.replace("\"length\": 0.3048", "\"length\": 1.5");
+    let input: ShotInput = read(&slow).unwrap();
+    let object = ErrorObject::from(&api::trajectory(&input, &[100.0]).unwrap_err());
+    assert_eq!(object.kind, "GyroscopicallyUnstable");
+    assert!(object.stability_factor.unwrap() < 1.0);
+    let typo = SPIN_SHOT.replace("\"direction\": \"right\"", "\"direction\": \"clockwise\"");
+    assert!(read::<ShotInput>(&typo).is_err());
 }
