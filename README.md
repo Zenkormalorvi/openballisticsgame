@@ -9,6 +9,10 @@ Rust. It is at an early stage.
   unit, is stored in SI, and converts exactly to the customary units used in
   shooting (inches, yards, feet per second, grains, MOA, milliradians, inches
   of mercury and others).
+- Drag models (`openballistics::drag`): tabulated drag coefficient versus
+  Mach curves with validated input, shape-preserving cubic or linear
+  interpolation, and no silent extrapolation; a constant drag coefficient
+  model; and a trait for custom models.
 
 ## Status
 
