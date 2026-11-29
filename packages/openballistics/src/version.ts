@@ -6,4 +6,4 @@
 // Do not edit by hand.
 
 /** The version of this package, identical to the Rust library's version. */
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
