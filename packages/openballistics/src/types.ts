@@ -467,7 +467,12 @@ export interface Shot {
   readonly lineOfSightAngle?: number;
   /** Rotation of the rifle about the line of sight, rad (positive: top to the right). Default 0. */
   readonly cant?: number;
-  /** Altitude of the muzzle above mean sea level, m. Default 0. */
+  /**
+   * Altitude of the muzzle above mean sea level, m. Default 0. The
+   * atmosphere is evaluated at this altitude plus the height above the
+   * muzzle's horizontal plane, or with `normalGravity` plus the change in
+   * height above the ellipsoid, which includes the earth's curvature.
+   */
   readonly muzzleAltitude?: number;
   /**
    * Magnitude of gravity, m/s², constant along the path. Default 9.80665.
@@ -535,7 +540,12 @@ export interface EarthRotation {
  * vertical with the earth's curvature, about 1.6e-4 rad per km of
  * horizontal distance, and the inclination of normal gravity to the
  * geodetic normal above the ellipsoid, about 8e-7 rad per km of height at
- * mid-latitudes, are not modelled). Every point of the
+ * mid-latitudes, are not modelled). The atmosphere is then evaluated at
+ * the projectile's true height: `muzzleAltitude` plus its change in height
+ * above the ellipsoid from the muzzle, which includes the earth's
+ * curvature (the geoid taken parallel to the ellipsoid over the path); the
+ * wind is still evaluated at the height above the muzzle's horizontal
+ * plane. Every point of the
  * path must lie between −1 km and 100 km above the ellipsoid, or the
  * trajectory throws an {@link OutOfRangeError} of kind
  * `GravityHeightOutOfRange`.

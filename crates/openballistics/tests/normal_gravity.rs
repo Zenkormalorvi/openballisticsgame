@@ -16,7 +16,7 @@
 mod support;
 
 use openballistics::Error;
-use openballistics::atmosphere::{StandardAtmosphere, UniformAtmosphere};
+use openballistics::atmosphere::{Atmosphere, StandardAtmosphere, UniformAtmosphere};
 use openballistics::drag::{ConstantDrag, DragTable};
 use openballistics::gravity::{NormalGravity, normal_gravity};
 use openballistics::stability::{CoefficientTable, Twist};
@@ -535,13 +535,26 @@ fn spin_projectile() -> Projectile<DragTable> {
         )
 }
 
+/// The standard atmosphere's sea-level air, the same at every altitude:
+/// with it a shot's air does not depend on the height at which the
+/// atmosphere is evaluated.
+fn sea_level_air() -> UniformAtmosphere {
+    let air = StandardAtmosphere::new()
+        .air_at(Length::from_meters(0.0))
+        .unwrap();
+    UniformAtmosphere::new(air.density, air.speed_of_sound, air.temperature).unwrap()
+}
+
 /// The height difference at each range between the shot with normal
 /// gravity and the same shot with constant gravity equal to its muzzle
-/// value.
+/// value. The air is uniform, so that the difference is that of gravity
+/// alone (with normal gravity the atmosphere is evaluated at the true
+/// height, which a varying atmosphere would add; see
+/// `atmosphere_is_evaluated_at_the_true_height`).
 fn gradient_effect(model: Model, integrator: Integrator, yards: &[f64]) -> Vec<f64> {
     let base = Shot::new(
         spin_projectile(),
-        StandardAtmosphere::new(),
+        sea_level_air(),
         Velocity::from_feet_per_second(2600.0),
     )
     .with_elevation(Angle::from_nato_mils(14.95))
@@ -621,6 +634,198 @@ fn default_integrator_resolves_the_gravity_gradient() {
     let default = gradient_effect(Model::PointMass, Integrator::default(), &yards);
     for (r, d) in reference.iter().zip(&default) {
         assert!((d - r).abs() < 1e-2 * r.abs(), "{d} vs {r}");
+    }
+}
+
+#[test]
+fn atmosphere_is_evaluated_at_the_true_height() {
+    // With normal gravity the atmosphere is evaluated at the muzzle
+    // altitude plus the change in ellipsoidal height, which exceeds y by
+    // the earth's curvature. Fired east along the equator from h₀ = 0, the
+    // normal section is the equator (radius a), so a point (x, y) of the
+    // trajectory frame is at height √((a + y)² + x²) − a
+    // = y + x²/(2a) + O(x² y/a², x⁴/a³) (cf. the closed form in
+    // `vacuum_drop_follows_the_free_air_gradient`). The density there is
+    // lower than at y by Δρ/ρ = −(x²/(2a))/H_ρ to first order, with H_ρ the
+    // density scale height −ρ/(dρ/dz) of the standard atmosphere.
+    //
+    // With constant C_D and flat fire, dV/dx = −Ĉ V (V/v_x) − g sin θ/v_x,
+    // Ĉ = ρ π C_D/(8C) (McCoy (6.5)), so the first-order change of ln V is
+    // δ ln V(X) = −∫₀^X δĈ dx = Ĉ₀ X³/(6 a H_ρ), against the same shot with
+    // constant gravity equal to the muzzle value (and so the atmosphere at
+    // y). Neglected, each relative to the effect: the variation of Ĉ and
+    // H_ρ along the path through y (|y| ≤ 50 m: about |y|/H_ρ ≈ 5e-3 for
+    // Ĉ, under 1e-3 for H_ρ); 1/cos θ and the gravity term's feedback
+    // (2g tan θ/V² ≈ 1e-6 per metre over the range: under 2e-3); the
+    // gravity gradient's own change of the speed (v_y δv_y/V with
+    // δv_y ≲ 1e-5 m/s: under 1e-4); the x²y/a² and x⁴/a³ terms of the
+    // height and the second-order terms in δρ (under 1e-4). Allowed: 1 %.
+    let cd = 0.2;
+    let c = ArealDensity::from_kilograms_per_square_meter(400.0);
+    let v0 = 800.0;
+    let shot = |gravity: Option<NormalGravity>, integrator: Integrator| {
+        let base = Shot::new(
+            Projectile::new(
+                ConstantDrag::new(cd).unwrap(),
+                BallisticCoefficient::new(c).unwrap(),
+            ),
+            StandardAtmosphere::new(),
+            Velocity::from_meters_per_second(v0),
+        )
+        .with_integrator(integrator);
+        match gravity {
+            Some(n) => base.with_normal_gravity(n),
+            None => base.with_gravity(Acceleration::from_meters_per_second_squared(g(0.0, 0.0))),
+        }
+    };
+    let ranges: Vec<Length> = [500.0, 1000.0, 1500.0, 2000.0]
+        .iter()
+        .map(|&r| Length::from_meters(r))
+        .collect();
+    let normal = shot(Some(field(0.0, 0.0, 90.0)), tight())
+        .trajectory(&ranges)
+        .unwrap();
+    let constant = shot(None, tight()).trajectory(&ranges).unwrap();
+    let atmosphere = StandardAtmosphere::new();
+    let density = |z: f64| {
+        atmosphere
+            .air_at(Length::from_meters(z))
+            .unwrap()
+            .density
+            .kilograms_per_cubic_meter()
+    };
+    let rho0 = density(0.0);
+    let scale_height = -2.0 * 10.0 * rho0 / (density(10.0) - density(-10.0));
+    let c_hat = rho0 * core::f64::consts::PI * cd / (8.0 * c.kilograms_per_square_meter());
+    for (n, k) in normal.iter().zip(&constant) {
+        let x = n.range.meters();
+        let expected = c_hat * x.powi(3) / (6.0 * A * scale_height);
+        let got = (n.velocity.meters_per_second() / k.velocity.meters_per_second()).ln();
+        assert!(
+            rel(got, expected) < 1e-2,
+            "at {x} m: δ ln V {got} vs {expected}"
+        );
+        assert!(k.height.meters() > -50.0);
+    }
+}
+
+/// The smallest step limit with which the shot reaches all its ranges.
+fn steps_needed<D, A>(shot: &Shot<D, A>, ranges: &[Length]) -> u64
+where
+    D: openballistics::drag::DragModel + Clone,
+    A: openballistics::atmosphere::Atmosphere + Clone,
+{
+    let (mut low, mut high) = (1_u64, 10_000_000_u64);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if shot.clone().with_max_steps(mid).trajectory(ranges).is_ok() {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    low
+}
+
+#[test]
+fn default_integrator_converges_with_normal_gravity_and_a_varying_atmosphere() {
+    // The convergence requirements of the point-mass tests with normal
+    // gravity, whose height above the ellipsoid (rounded to about 1e-9 m)
+    // now also sets the altitude of the atmosphere: height within 1 µm of
+    // the tight reference and under 1/100 of the effect of 1 ft/s of
+    // muzzle velocity, time and speed to the level of the default relative
+    // tolerance (1e-8, as in `analytic_drag.rs`; this drag table's
+    // corners keep the speed error of this shot above 1e-9 with constant
+    // gravity too) and the speed error under 1/100 of its 1 ft/s effect.
+    // The irregular rounding of the height must neither raise the errors
+    // nor the step count: both are compared with the same shot under
+    // constant gravity equal to the muzzle value. The errors may differ by
+    // the chance of the step sequence (a factor of 3 is allowed). So may
+    // the step count: smooth changes of the path, far below its
+    // integration error, move it by up to about 10 % (measured by
+    // evaluating the atmosphere at y + x²/(2R) instead, for R from
+    // 6.35e6 m to 6.40e6 m: 271 to 297 steps at the default tolerances and
+    // 531 to 581 at the tight ones, against 270 and 541 with constant
+    // gravity), so 25 % more is allowed; a step size driven by the
+    // rounding would take many times more.
+    let gravity = field(45.0, 1000.0, 30.0);
+    let muzzle_gravity = gravity
+        .magnitude_at(
+            Length::from_meters(0.0),
+            Length::from_meters(0.0),
+            Length::from_meters(0.0),
+        )
+        .unwrap();
+    let shot = |integrator: Integrator, fps: f64, normal: bool| {
+        let base = Shot::new(
+            Projectile::from_mass_and_diameter(
+                support::drag_table(),
+                mass(),
+                support::diameter(),
+                1.0,
+            )
+            .unwrap(),
+            StandardAtmosphere::new(),
+            Velocity::from_feet_per_second(fps),
+        )
+        .with_muzzle_altitude(Length::from_meters(1000.0))
+        .with_elevation(Angle::from_nato_mils(14.95))
+        .with_integrator(integrator);
+        if normal {
+            base.with_normal_gravity(gravity)
+        } else {
+            base.with_gravity(muzzle_gravity)
+        }
+    };
+    let ranges: Vec<Length> = (1..=20)
+        .map(|k| Length::from_meters(100.0 * f64::from(k)))
+        .collect();
+    // The largest height, time and speed errors over the ranges.
+    let errors = |normal: bool| {
+        let run = |integrator: Integrator, fps: f64| {
+            shot(integrator, fps, normal).trajectory(&ranges).unwrap()
+        };
+        let reference = run(tight(), 2600.0);
+        let default = run(Integrator::default(), 2600.0);
+        let faster = run(tight(), 2601.0);
+        let mut worst = [0.0_f64; 3];
+        for ((d, r), f) in default.iter().zip(&reference).zip(&faster) {
+            let error = (d.height.meters() - r.height.meters()).abs();
+            let effect = (f.height.meters() - r.height.meters()).abs();
+            assert!(error < 1e-6, "height error {error} at {:?}", r.range);
+            assert!(error * 100.0 < effect, "error {error}, effect {effect}");
+            let time = rel(d.time.seconds(), r.time.seconds());
+            assert!(time < 1e-8, "time error {time} at {:?}", r.range);
+            let (dv, rv, fv) = (
+                d.velocity.meters_per_second(),
+                r.velocity.meters_per_second(),
+                f.velocity.meters_per_second(),
+            );
+            assert!(rel(dv, rv) < 1e-8, "speed error at {:?}", r.range);
+            assert!((dv - rv).abs() * 100.0 < (fv - rv).abs());
+            worst = [
+                worst[0].max(error),
+                worst[1].max(time),
+                worst[2].max(rel(dv, rv)),
+            ];
+        }
+        worst
+    };
+    let normal = errors(true);
+    let constant = errors(false);
+    for (n, c) in normal.iter().zip(&constant) {
+        assert!(
+            *n <= 3.0 * c,
+            "normal gravity {normal:?}, constant {constant:?}"
+        );
+    }
+    for integrator in [Integrator::default(), tight()] {
+        let normal = steps_needed(&shot(integrator, 2600.0, true), &ranges);
+        let constant = steps_needed(&shot(integrator, 2600.0, false), &ranges);
+        assert!(
+            normal * 4 <= constant * 5,
+            "{normal} steps with normal gravity, {constant} with constant"
+        );
     }
 }
 

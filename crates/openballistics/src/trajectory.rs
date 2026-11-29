@@ -28,13 +28,17 @@
 //! along the azimuth of fire), y up, z to the right looking downrange.
 //! Gravity acts along −y. This is the flat-earth frame of McCoy's
 //! point-mass model: the curvature of the earth and the change in the
-//! direction of gravity along the path are not included in this model.
-//! The atmosphere is evaluated at the muzzle altitude plus y, the height
-//! above the muzzle's horizontal plane. With normal gravity the height
-//! used for gravity is the true height above the ellipsoid, which includes
-//! the earth's curvature (about x²/2R, 0.31 m at 2 km), but the
-//! atmosphere is not: at 2 km the air density is then taken about
-//! 3 × 10⁻⁵ relative too high.
+//! direction of gravity along the path are not included in the equations
+//! of motion.
+//! With constant gravity the atmosphere is evaluated at the muzzle
+//! altitude plus y, the height above the muzzle's horizontal plane. With
+//! normal gravity it is evaluated at the true height: the muzzle altitude
+//! plus the change in height above the WGS 84 ellipsoid from the muzzle to
+//! the projectile, which includes the earth's curvature (about x²/2R,
+//! 0.31 m at 2 km), the same height at which gravity is evaluated. This
+//! takes the geoid parallel to the ellipsoid over the trajectory (its slope
+//! is not modelled). The wind is evaluated at y in both cases: wind
+//! profiles are defined in the trajectory frame.
 //!
 //! # Gravity
 //!
@@ -1066,7 +1070,11 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
 
     /// Sets the altitude of the muzzle above mean sea level (default zero).
     /// The atmosphere is evaluated at this altitude plus the projectile's
-    /// height above the muzzle. With a site-anchored atmosphere such as
+    /// height above the muzzle's horizontal plane, or, with
+    /// [`Shot::with_normal_gravity`], plus its change in height above the
+    /// ellipsoid from the muzzle, which includes the earth's curvature (see
+    /// the [module documentation](self)). With a site-anchored atmosphere
+    /// such as
     /// [`ArmyStandardMetro::at_site`](crate::atmosphere::ArmyStandardMetro::at_site),
     /// set this to the site altitude.
     #[must_use]
@@ -1121,8 +1129,13 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     ///
     /// The height of the muzzle above the ellipsoid is given in the
     /// [`NormalGravity`]; it is independent of
-    /// [`Shot::with_muzzle_altitude`], the altitude above mean sea level at
-    /// which the atmosphere is evaluated.
+    /// [`Shot::with_muzzle_altitude`], the altitude above mean sea level of
+    /// the muzzle. With normal gravity the atmosphere is evaluated at that
+    /// altitude plus the projectile's change in height above the ellipsoid
+    /// from the muzzle, which includes the earth's curvature, instead of
+    /// plus its height y above the muzzle's horizontal plane; the geoid is
+    /// taken parallel to the ellipsoid over the trajectory. The wind is
+    /// still evaluated at y.
     #[must_use]
     pub fn with_normal_gravity(mut self, gravity: NormalGravity) -> Self {
         self.gravity = Gravity::Normal(gravity);
@@ -1818,20 +1831,43 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         }
     }
 
-    /// The magnitude of gravity at a state, m/s²: the constant of the shot,
-    /// or WGS 84 normal gravity at the state's position (see
-    /// [`NormalGravity`]).
-    fn gravity_at(&self, s: &State) -> Result<f64, Error> {
+    /// The air and the magnitude of gravity (m/s²) at a state.
+    ///
+    /// With constant gravity the atmosphere is evaluated at the muzzle
+    /// altitude plus y, the height above the muzzle's horizontal plane.
+    ///
+    /// With normal gravity, gravity is the WGS 84 normal gravity at the
+    /// state's position (see [`NormalGravity`]) and the atmosphere is
+    /// evaluated at the true height of that position: the muzzle altitude
+    /// plus the change in ellipsoidal height from the muzzle, h(P) − h₀,
+    /// which includes the earth's curvature (about x²/2R along the
+    /// horizontal plane). Derivation: the atmosphere models take the
+    /// altitude above mean sea level, which at P is h(P) − N(P), the
+    /// ellipsoidal height less the geoid undulation N (see the
+    /// [`gravity`](crate::gravity) module documentation). With N(P) taken
+    /// equal to N at the muzzle, that is, the geoid parallel to the
+    /// ellipsoid over the trajectory (its slope is not modelled), this is
+    /// (h₀ − N(muzzle)) + (h(P) − h₀) = muzzle altitude + (h(P) − h₀). The
+    /// height is found once and also serves the range check of the gravity
+    /// field. Its rounding error (measured at most 2.3 × 10⁻⁹ m along a
+    /// 2 km path) changes the density by about 2 × 10⁻¹³ relative.
+    fn environment(&self, s: &State) -> Result<(Air, f64), Error> {
         match &self.gravity {
-            SolverGravity::Constant(g) => Ok(*g),
-            SolverGravity::Normal(field) => field.magnitude(s.x, s.y, s.z),
+            SolverGravity::Constant(g) => Ok((
+                self.shot
+                    .atmosphere
+                    .air_at(self.shot.muzzle_altitude + Length::from_meters(s.y))?,
+                *g,
+            )),
+            SolverGravity::Normal(field) => {
+                let point = field.at(s.x, s.y, s.z)?;
+                let air = self
+                    .shot
+                    .atmosphere
+                    .air_at(self.shot.muzzle_altitude + Length::from_meters(point.height_change))?;
+                Ok((air, point.magnitude))
+            }
         }
-    }
-
-    fn air(&self, s: &State) -> Result<Air, Error> {
-        self.shot
-            .atmosphere
-            .air_at(self.shot.muzzle_altitude + Length::from_meters(s.y))
     }
 
     /// The horizontal range at which the wind is evaluated: the state's,
@@ -1867,8 +1903,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
     /// and wind interval of `regime`; the wind is evaluated at the state's
     /// position.
     fn derivative(&self, s: &State, regime: &Regime) -> Result<State, Error> {
-        let air = self.air(s)?;
-        let gravity = self.gravity_at(s)?;
+        let (air, gravity) = self.environment(s)?;
         let (ux, uy, uz) = self.relative_velocity(s, regime)?;
         let airspeed = libm::sqrt(ux * ux + uy * uy + uz * uz);
         let mach = airspeed / air.speed_of_sound.meters_per_second();
@@ -2028,7 +2063,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         range: f64,
         regime: &Regime,
     ) -> Result<TrajectoryPoint, Error> {
-        let air = self.air(s)?;
+        let (air, gravity) = self.environment(s)?;
         let airspeed = self.airspeed(s, regime)?;
         let speed = libm::sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz);
         let energy = self
@@ -2045,7 +2080,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             [ux, uy, uz]
         };
         let (yaw_of_repose, yaw_of_repose_vertical, yaw_of_repose_horizontal) =
-            match self.repose(s, regime, &air, air_velocity, mach, self.gravity_at(s)?)? {
+            match self.repose(s, regime, &air, air_velocity, mach, gravity)? {
                 Some(repose) => repose_angles(&repose.yaw, &air_velocity),
                 None => (None, None, None),
             };
@@ -2305,7 +2340,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 data: "spin properties (for the aerodynamic jump)",
             })?;
         let muzzle = State::origin();
-        let air = self.air(&muzzle)?;
+        let (air, _) = self.environment(&muzzle)?;
         let w = self
             .shot
             .wind

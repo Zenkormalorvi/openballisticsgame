@@ -351,7 +351,10 @@ pub fn normal_gravity(latitude: Angle, ellipsoidal_height: Length) -> Result<Acc
 /// [`Shot::with_normal_gravity`](crate::trajectory::Shot::with_normal_gravity).
 /// The magnitude of gravity is then evaluated at the projectile's position
 /// at every evaluation of the equations of motion, in every trajectory
-/// model.
+/// model, and the atmosphere at the true height of that position: the
+/// shot's muzzle altitude above mean sea level plus the change in
+/// ellipsoidal height from the muzzle (the geoid taken parallel to the
+/// ellipsoid over the trajectory).
 ///
 /// A point at offset (X, Y, Z) in the trajectory frame (X downrange along
 /// the azimuth of fire AZ, clockwise from true north; Y up along the
@@ -524,11 +527,38 @@ pub(crate) struct GravityField {
     cos_azimuth: f64,
 }
 
+/// Normal gravity and the height above the ellipsoid at one point of a
+/// trajectory.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FieldPoint {
+    /// The magnitude of normal gravity, m/s².
+    pub(crate) magnitude: f64,
+    /// The ellipsoidal height of the point minus that of the muzzle, m:
+    /// exactly zero at the muzzle.
+    pub(crate) height_change: f64,
+}
+
 impl GravityField {
     /// The magnitude of normal gravity, m/s², at offset (x downrange, y up,
     /// z right) from the muzzle in the trajectory frame (see
     /// [`NormalGravity`] for the mapping).
     pub(crate) fn magnitude(&self, x: f64, y: f64, z: f64) -> Result<f64, Error> {
+        self.at(x, y, z).map(|point| point.magnitude)
+    }
+
+    /// The magnitude of normal gravity and the change in ellipsoidal height
+    /// from the muzzle at offset (x downrange, y up, z right) from the
+    /// muzzle in the trajectory frame (see [`NormalGravity`] for the
+    /// mapping). The height is found once and serves both the range check
+    /// and the atmosphere.
+    ///
+    /// The height change is the height of the point from
+    /// [`Ellipsoid::height`] minus the muzzle's height as given. It carries
+    /// the rounding of the earth-centred coordinates, about 10⁻⁹ m (half a
+    /// unit in the last place of coordinates of size 6.4 × 10⁶ m is
+    /// 4.7 × 10⁻¹⁰ m), as an irregular error; it is exactly zero at the
+    /// muzzle, where the height is not recomputed.
+    pub(crate) fn at(&self, x: f64, y: f64, z: f64) -> Result<FieldPoint, Error> {
         let east = x * self.sin_azimuth + z * self.cos_azimuth;
         let north = x * self.cos_azimuth - z * self.sin_azimuth;
         let (x0, z0) = self.muzzle;
@@ -539,14 +569,18 @@ impl GravityField {
         let pz = z0 + north * self.cos_lat + y * self.sin_lat;
         let p = libm::hypot(px, py);
         // At the muzzle itself the height is known exactly; elsewhere it is
-        // recovered from the coordinates for the range check.
-        let height = if x == 0.0 && y == 0.0 && z == 0.0 {
-            self.muzzle_height
+        // recovered from the coordinates.
+        let (height, height_change) = if x == 0.0 && y == 0.0 && z == 0.0 {
+            (self.muzzle_height, 0.0)
         } else {
-            self.ellipsoid.height(p, pz)?
+            let height = self.ellipsoid.height(p, pz)?;
+            (height, height - self.muzzle_height)
         };
         check_height(height)?;
-        Ok(self.ellipsoid.magnitude(p, pz))
+        Ok(FieldPoint {
+            magnitude: self.ellipsoid.magnitude(p, pz),
+            height_change,
+        })
     }
 }
 
@@ -677,5 +711,88 @@ mod tests {
                 assert!(libm::fabs(back - h) < 1e-8, "{lat_deg}° {h} m: {back}");
             }
         }
+    }
+
+    #[test]
+    fn height_change_along_the_tangent_plane_follows_the_curvature() {
+        // A point at distance x from the muzzle along the horizontal
+        // (tangent) plane, in the direction of azimuth AZ, lies in the
+        // normal section of that azimuth. Its height above the surface
+        // h = h₀ through the muzzle (the parallel surface whose normals are
+        // those of the ellipsoid) is, for a section of constant radius r,
+        // exactly √(r² + x²) − r = x²/(2r) − x⁴/(8r³) + …
+        //
+        // r from first principles, with a and f of TR8350.2 Table 3.1,
+        // e² = f(2 − f) and W = √(1 − e² sin²φ):
+        // - Prime vertical, N: the meridian point at latitude φ is at
+        //   distance p = N cos φ from the axis ((4-14) at h = 0), and its
+        //   normal meets the axis at distance p/cos φ = N. The parallel
+        //   circle (radius p) lies in a plane at angle φ to the normal, so
+        //   by Meusnier's theorem the normal section east-west has radius
+        //   p/cos φ = N = a/W ((4-15)).
+        // - Meridian, M = ds/dφ along the meridian. Moving along it by ds
+        //   changes p by dp = −sin φ ds, so M = −(dp/dφ)/sin φ. With
+        //   p = a cos φ/W, dp/dφ = −a sin φ/W + a cos φ e² sin φ cos φ/W³
+        //   = −a sin φ (W² − e² cos²φ)/W³ = −a sin φ (1 − e²)/W³, so
+        //   M = a(1 − e²)/W³.
+        // - Euler's theorem (meridian and prime vertical are the principal
+        //   directions of a surface of revolution):
+        //   1/r_AZ = cos²AZ/M + sin²AZ/N. On the parallel surface at height
+        //   h₀ the centres of curvature are the same, so the radii are
+        //   M + h₀ and N + h₀.
+        //
+        // Neglected: the change of the section's curvature κ along it,
+        // which adds κ′x³/6 to the height (κ′ = dκ/ds), a part κ′x/(3κ) of
+        // it. M and N vary with latitude by d ln M/dφ = 3e² sin φ cos φ/W²
+        // and d ln N/dφ = e² sin φ cos φ/W² (from the expressions above).
+        // In the meridian κ′ = −(1/M²) d ln M/dφ, so the part is
+        // −e² sin φ cos φ x/(W² M), at most about e² x/(2r) in magnitude;
+        // the other sections are of the same order. 3e² x/r is allowed (a
+        // margin of 6), plus 3 × 10⁻⁹ m for the rounding of the
+        // earth-centred coordinates (see `GravityField::at`).
+        let el = Ellipsoid::wgs84();
+        let f = 1.0 / INVERSE_FLATTENING;
+        let e2 = f * (2.0 - f);
+        for (lat_deg, h0, az_deg) in [
+            (45.0, 1000.0, 0.0),
+            (45.0, 1000.0, 90.0),
+            (45.0, 1000.0, 30.0),
+            (0.0, 0.0, 90.0),
+            (-60.0, 300.0, 135.0),
+            (80.0, -200.0, 250.0),
+        ] {
+            let field = NormalGravity::new(
+                Angle::from_degrees(lat_deg),
+                Length::from_meters(h0),
+                Angle::from_degrees(az_deg),
+            )
+            .unwrap()
+            .field();
+            let phi = Angle::from_degrees(lat_deg);
+            let w = libm::sqrt(1.0 - e2 * phi.sin() * phi.sin());
+            let m = SEMI_MAJOR_AXIS_M * (1.0 - e2) / (w * w * w);
+            let n = SEMI_MAJOR_AXIS_M / w;
+            let az = Angle::from_degrees(az_deg);
+            let (s, c) = (az.sin(), az.cos());
+            let r = 1.0 / (c * c / (m + h0) + s * s / (n + h0));
+            for x in [10.0, 100.0, 500.0, 1000.0, 2000.0] {
+                let got = field.at(x, 0.0, 0.0).unwrap().height_change;
+                let expected = libm::sqrt(r * r + x * x) - r;
+                let tolerance = 3.0 * e2 * x / r * expected + 3e-9;
+                assert!(
+                    libm::fabs(got - expected) <= tolerance,
+                    "{lat_deg}° {h0} m {az_deg}° at {x} m: {got} vs {expected}"
+                );
+            }
+            // Straight up the height changes by the offset itself, and at
+            // the muzzle by exactly zero.
+            for y in [-500.0, 1.0, 2000.0] {
+                let got = field.at(0.0, y, 0.0).unwrap().height_change;
+                assert!(libm::fabs(got - y) <= 3e-9, "{lat_deg}° up {y}: {got}");
+            }
+            assert_eq!(field.at(0.0, 0.0, 0.0).unwrap().height_change, 0.0);
+        }
+        // The ellipsoid constants used above are those of the model.
+        assert_eq!(el.e2, e2);
     }
 }

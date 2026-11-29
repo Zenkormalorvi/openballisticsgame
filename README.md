@@ -329,9 +329,11 @@ humidity of that atmosphere.
 
 The point-mass model integrates McCoy's equations (8.1)–(8.6) with time as
 the independent variable. The model uses a flat earth: gravity acts along
-the vertical at the muzzle and earth curvature is not included. The Coriolis
-acceleration −2 Ω × V of the rotating earth (McCoy (8.27)) is added when a
-shot is given its latitude and the azimuth of its line of sight.
+the vertical at the muzzle and earth curvature is not included, except in
+the height at which normal gravity and the atmosphere are evaluated when
+normal gravity is set. The Coriolis acceleration −2 Ω × V of the rotating
+earth (McCoy (8.27)) is added when a shot is given its latitude and the
+azimuth of its line of sight.
 
 ### Gravity
 
@@ -343,7 +345,10 @@ acceleration, evaluated at the projectile's true position at every step
 from the closed expressions of the report. It takes the geodetic latitude
 and the height above the ellipsoid (as a GNSS receiver reports it, not the
 altitude above mean sea level) of the muzzle and the azimuth of fire. The
-direction of gravity stays along the vertical at the muzzle.
+direction of gravity stays along the vertical at the muzzle. With normal
+gravity the atmosphere is evaluated at the projectile's true height: the
+muzzle altitude plus its change in height above the ellipsoid, which
+includes the earth's curvature (about 0.31 m at 2 km).
 
 ### Spin, stability and aerodynamic jump
 
@@ -531,10 +536,13 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   1.6 × 10⁻⁴ rad per kilometre of horizontal distance; above the
   ellipsoid normal gravity is also inclined to the geodetic normal by
   about 8 × 10⁻⁷ rad per kilometre of height at mid-latitudes, which is not
-  modelled either. The atmosphere is evaluated at the height above the
-  muzzle's horizontal plane, without the earth's curvature. Normal gravity is
-  that of the WGS 84 ellipsoid, without the anomalies of the real earth's
-  field.
+  modelled either. With constant gravity the atmosphere is evaluated at the
+  height above the muzzle's horizontal plane, without the earth's
+  curvature; with normal gravity it is evaluated at the true height, but
+  the geoid is taken parallel to the ellipsoid over the trajectory. The wind
+  is evaluated at the height above the muzzle's horizontal plane. Normal
+  gravity is that of the WGS 84 ellipsoid, without the anomalies of the
+  real earth's field.
 - Stability factors and the aerodynamic jump come from the linearized
   theory of yawing motion: small yaw and coefficients taken at their
   small-yaw values. The aerodynamic jump needs a gyroscopically stable
