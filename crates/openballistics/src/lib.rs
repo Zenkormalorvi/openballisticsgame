@@ -18,7 +18,10 @@ pub mod drag;
 pub mod effects;
 mod error;
 pub mod stability;
+pub mod statistics;
 pub mod trajectory;
+pub mod truing;
+pub mod uncertainty;
 pub mod units;
 
 pub use error::Error;

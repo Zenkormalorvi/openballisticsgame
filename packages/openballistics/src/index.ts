@@ -24,7 +24,16 @@ import type {
   Air,
   Atmosphere,
   DragModel,
+  ErrorBudget,
+  Impact,
   Lead,
+  MonteCarloResult,
+  Sensitivity,
+  TruingConfiguration,
+  TruingResult,
+  TruingSettings,
+  UncertaintyAnalysis,
+  VelocityAt,
   LinearStability,
   MuzzleConditions,
   MuzzleVelocityRelation,
@@ -333,6 +342,119 @@ export function linearStabilityFromParameters(parameters: StabilityParameters): 
  */
 export function aerodynamicJump(spin: SpinProperties, conditions: MuzzleConditions): AerodynamicJump {
   return call(() => wasm.aerodynamicJump(spin, conditions));
+}
+
+/**
+ * Trues a shot: fits the muzzle velocity, a ballistic-coefficient scale
+ * factor and drag corrections at Mach knots to observed heights, windages,
+ * velocities and times of flight, by weighted nonlinear least squares
+ * (Levenberg–Marquardt) with full trajectories of each shot's own model.
+ * Reports standard errors, the correlation matrix and confidence
+ * intervals (linearised). Experimental.
+ *
+ * @param configurations - The shots and their observations; the parameters
+ *   are shared.
+ * @param settings - Which parameters to fit and how.
+ * @returns The fit.
+ * @throws {@link InvalidInputError} for invalid input or when the
+ *   observations cannot determine the parameters (kind
+ *   `ParametersNotIdentifiable`: too few observations, a parameter with no
+ *   effect, or parameters the data cannot tell apart),
+ *   {@link ConvergenceError} if the fit does not converge, and any error of
+ *   {@link trajectory}.
+ */
+export function fitTruing(
+  configurations: readonly TruingConfiguration[],
+  settings: TruingSettings,
+): TruingResult {
+  return call(() => wasm.fitTruing(configurations, settings));
+}
+
+/**
+ * Fits the muzzle velocity and the ballistic-coefficient scale factor to
+ * two speeds measured on one flight (`near.distance` may be 0: the muzzle).
+ * The fit is exact; the intervals come from `uncertainty`. Experimental.
+ *
+ * @param shot - The shot (drag model, nominal ballistic coefficient,
+ *   conditions).
+ * @param near - The nearer measurement.
+ * @param far - The farther measurement.
+ * @param uncertainty - Standard uncertainty of each speed, m/s.
+ * @returns The fit; multiply the shot's ballistic coefficient by the
+ *   scale factor's estimate.
+ * @throws As {@link fitTruing}.
+ */
+export function ballisticCoefficientFromVelocities(
+  shot: Shot,
+  near: VelocityAt,
+  far: VelocityAt,
+  uncertainty: number,
+): TruingResult {
+  return call(() => wasm.ballisticCoefficientFromVelocities(shot, near, far, uncertainty));
+}
+
+/**
+ * Monte Carlo analysis: `samples` full trajectories with the uncertain
+ * inputs drawn from their distributions, giving the impacts in the target
+ * plane, their mean, covariance and percentiles, and the hit probability
+ * with Clopper–Pearson and Wilson intervals. Random numbers come from the
+ * ChaCha20 generator seeded with `seed`, so a seed always gives the same
+ * results (and the same as the Rust library with that generator).
+ * Experimental.
+ *
+ * @param analysis - The shot, target and uncertain inputs.
+ * @param samples - Number of samples (at least 2).
+ * @param seed - An integer from 0 to 2^53 − 1.
+ * @param percentiles - Quantiles to report, each from 0 to 1.
+ * @returns The result.
+ * @throws {@link InvalidInputError} for invalid input, and any error of
+ *   {@link trajectory} for a sample.
+ */
+export function monteCarlo(
+  analysis: UncertaintyAnalysis,
+  samples: number,
+  seed: number,
+  percentiles: readonly number[] = [],
+): MonteCarloResult {
+  return call(() => wasm.monteCarlo(analysis, samples, seed, percentiles));
+}
+
+/**
+ * The derivatives of the impact height and windage with respect to each
+ * uncertain input, at the inputs' means, by central differences with a
+ * step of 1e-3 standard deviations, reported as the change of the impact
+ * per standard deviation (m), with elasticities. Experimental.
+ *
+ * @param analysis - The shot, target and uncertain inputs.
+ * @returns One sensitivity per uncertain input.
+ * @throws As {@link monteCarlo}.
+ */
+export function sensitivities(analysis: UncertaintyAnalysis): Sensitivity[] {
+  return call(() => wasm.sensitivities(analysis));
+}
+
+/**
+ * The linearised error budget: each input's contribution (∂y/∂x)² σ² to
+ * the variance of the impact height and windage, largest first.
+ * Experimental.
+ *
+ * @param analysis - The shot, target and uncertain inputs.
+ * @returns The budget.
+ * @throws As {@link monteCarlo}.
+ */
+export function errorBudget(analysis: UncertaintyAnalysis): ErrorBudget {
+  return call(() => wasm.errorBudget(analysis));
+}
+
+/**
+ * The impact with every uncertain input at its mean. Experimental.
+ *
+ * @param analysis - The shot, target and uncertain inputs.
+ * @returns The impact, m.
+ * @throws As {@link monteCarlo}.
+ */
+export function nominalImpact(analysis: UncertaintyAnalysis): Impact {
+  return call(() => wasm.nominalImpact(analysis));
 }
 
 /**

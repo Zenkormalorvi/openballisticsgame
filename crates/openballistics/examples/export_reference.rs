@@ -33,10 +33,19 @@ use openballistics::trajectory::{
     Projectile, RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, YawOfRepose,
     ZeroOffset, convert_ballistic_coefficient,
 };
+use openballistics::truing::{
+    Configuration, Observation, ObservationUncertainty, Parameter, ParameterEstimate, Truing,
+    TruingResult, ballistic_coefficient_from_velocities,
+};
+use openballistics::uncertainty::{
+    Distribution, Impact, Input, Target, TargetShape, UncertainInputs, UncertaintyAnalysis,
+};
 use openballistics::units::{
     Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
     Pressure, Temperature, TemperatureSensitivity, Time, Velocity,
 };
+use rand_chacha::ChaCha20Rng;
+use rand_chacha::rand_core::{Rng, SeedableRng};
 use serde_json::{Map, Value, json};
 
 /// An arbitrary smooth drag curve (not a published drag function), used
@@ -720,6 +729,267 @@ fn main() -> Result<(), Error> {
         }),
     );
 
+    analysis_scenarios(&mut out)?;
+
     println!("{}", Value::Object(out));
+    Ok(())
+}
+
+fn truing_json(fit: &TruingResult) -> Value {
+    let parameters: Vec<Value> = fit
+        .parameters
+        .iter()
+        .map(|p| match p {
+            Parameter::MuzzleVelocity => json!({ "kind": "muzzleVelocity" }),
+            Parameter::BallisticCoefficientScale => json!({ "kind": "ballisticCoefficientScale" }),
+            Parameter::DragCorrection { mach } => json!({ "kind": "dragCorrection", "mach": mach }),
+            _ => json!({ "kind": "other" }),
+        })
+        .collect();
+    let estimates: Vec<Value> = fit
+        .estimates()
+        .iter()
+        .map(|e| {
+            let (value, standard_error, lower, upper) = match *e {
+                ParameterEstimate::MuzzleVelocity(v) => (
+                    v.value.meters_per_second(),
+                    v.standard_error.meters_per_second(),
+                    v.lower.meters_per_second(),
+                    v.upper.meters_per_second(),
+                ),
+                ParameterEstimate::BallisticCoefficientScale(k) => {
+                    (k.value, k.standard_error, k.lower, k.upper)
+                }
+                ParameterEstimate::DragCorrection { estimate: d, .. } => {
+                    (d.value, d.standard_error, d.lower, d.upper)
+                }
+                _ => (f64::NAN, f64::NAN, f64::NAN, f64::NAN),
+            };
+            json!({
+                "value": value,
+                "standardError": standard_error,
+                "lower": lower,
+                "upper": upper,
+            })
+        })
+        .collect();
+    json!({
+        "parameters": parameters,
+        "estimates": estimates,
+        "correlation": fit.correlation,
+        "chiSquared": fit.chi_squared,
+        "degreesOfFreedom": fit.degrees_of_freedom,
+        "uncertaintyScale": fit.uncertainty_scale,
+        "confidenceLevel": fit.confidence_level,
+        "conditionNumber": fit.condition_number,
+        "residuals": fit.residuals,
+        "iterations": fit.iterations,
+    })
+}
+
+fn input_name(input: Input) -> &'static str {
+    match input {
+        Input::MuzzleVelocity => "muzzleVelocity",
+        Input::BallisticCoefficientScale => "ballisticCoefficientScale",
+        Input::WindDownrange => "windDownrange",
+        Input::WindVertical => "windVertical",
+        Input::WindCrossrange => "windCrossrange",
+        Input::Temperature => "temperature",
+        Input::Pressure => "pressure",
+        Input::RelativeHumidity => "relativeHumidity",
+        Input::Elevation => "elevation",
+        Input::Windage => "windage",
+        Input::Cant => "cant",
+        Input::Range => "range",
+        _ => "other",
+    }
+}
+
+fn impact_json(i: &Impact) -> Value {
+    json!({ "height": i.height.meters(), "windage": i.windage.meters() })
+}
+
+/// Truing and uncertainty analysis. The observations are fixed synthetic
+/// numbers; the Monte Carlo generator is ChaCha20 seeded with 42, as the
+/// WebAssembly binding seeds it.
+fn analysis_scenarios(out: &mut Map<String, Value>) -> Result<(), Error> {
+    let truing_shot = Shot::new(
+        Projectile::new(
+            table(Interpolation::MonotoneCubic)?,
+            BallisticCoefficient::new(ArealDensity::from_kilograms_per_square_meter(210.0))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_meters_per_second(850.0),
+    )
+    .with_sight_height(Length::from_meters(0.05))
+    .with_elevation(Angle::from_milliradians(2.5));
+    let m = Length::from_meters;
+    let mps = Velocity::from_meters_per_second;
+    let observations = [
+        Observation::height(m(100.0), m(0.129), m(0.005)),
+        Observation::height(m(200.0), m(0.145), m(0.005)),
+        Observation::height(m(300.0), m(-0.012), m(0.005)),
+        Observation::height(m(400.0), m(-0.386), m(0.005)),
+        Observation::height(m(500.0), m(-0.988), m(0.005)),
+        Observation::velocity(m(50.0), mps(815.6), mps(1.0)),
+        Observation::velocity(m(400.0), mps(640.1), mps(1.0)),
+        Observation::time_of_flight(
+            m(500.0),
+            Time::from_seconds(0.7072),
+            Time::from_seconds(0.0005),
+        ),
+    ];
+    let configurations = [Configuration::new(&truing_shot, &observations)];
+    let fit = Truing::new()
+        .with_muzzle_velocity(true)
+        .with_ballistic_coefficient_scale(true)
+        .fit(&configurations)?;
+    out.insert("truing".into(), truing_json(&fit));
+    let fit = Truing::new()
+        .with_muzzle_velocity(true)
+        .with_drag_correction(&[1.4, 2.0, 2.6])
+        .with_observation_uncertainty(ObservationUncertainty::RelativeOnly)
+        .with_confidence_level(0.9)
+        .fit(&configurations)?;
+    out.insert("truingDrag".into(), truing_json(&fit));
+    let fit = ballistic_coefficient_from_velocities(
+        &truing_shot,
+        (m(0.0), mps(842.0)),
+        (m(400.0), mps(640.1)),
+        mps(1.5),
+    )?;
+    out.insert("velocityPair".into(), truing_json(&fit));
+
+    let analysis_shot = Shot::new(
+        Projectile::new(
+            table(Interpolation::MonotoneCubic)?,
+            BallisticCoefficient::new(ArealDensity::from_kilograms_per_square_meter(210.0))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_meters_per_second(850.0),
+    )
+    .with_sight_height(Length::from_meters(0.05))
+    .with_elevation(Angle::from_milliradians(2.5))
+    .with_wind(Wind::new(mps(0.0), mps(0.0), mps(2.0)));
+    let inputs = UncertainInputs::new()
+        .with_muzzle_velocity(Distribution::normal(mps(850.0), mps(4.0)))
+        .with_ballistic_coefficient_scale(Distribution::uniform(0.97, 1.03))
+        .with_wind_downrange(Distribution::normal(mps(0.0), mps(1.0)))
+        .with_wind_vertical(Distribution::uniform(mps(-0.5), mps(0.5)))
+        .with_wind_crossrange(Distribution::normal(mps(0.0), mps(1.5)))
+        .with_temperature(Distribution::normal(
+            Temperature::from_kelvin(290.0),
+            Temperature::from_kelvin(2.0),
+        ))
+        .with_pressure(Distribution::normal(
+            Pressure::from_pascals(95_000.0),
+            Pressure::from_pascals(300.0),
+        ))
+        .with_relative_humidity(Distribution::uniform(0.3, 0.7))
+        .with_elevation(Distribution::normal(
+            Angle::from_radians(0.0),
+            Angle::from_radians(1e-4),
+        ))
+        .with_windage(Distribution::normal(
+            Angle::from_radians(0.0),
+            Angle::from_radians(1e-4),
+        ))
+        .with_cant(Distribution::uniform(
+            Angle::from_radians(-0.02),
+            Angle::from_radians(0.02),
+        ))
+        .with_range(Distribution::normal(m(400.0), m(2.0)));
+    let target = Target::new(
+        m(400.0),
+        TargetShape::Rectangle {
+            width: m(0.5),
+            height: m(0.6),
+        },
+    )
+    .with_center(m(-0.35), m(0.1));
+    let site = SiteConditions::new(
+        m(600.0),
+        Pressure::from_pascals(95_000.0),
+        Temperature::from_kelvin(290.0),
+        Humidity::Relative(0.5),
+    );
+    let analysis = UncertaintyAnalysis::new(&analysis_shot, target, inputs)
+        .with_site_conditions(site)
+        .with_confidence_level(0.9);
+    let mut rng = ChaCha20Rng::seed_from_u64(42);
+    let mc = analysis.monte_carlo(64, &mut || rng.next_u64())?;
+    let p = mc.hit_probability;
+    let percentiles: Vec<Value> = [0.05, 0.5, 0.95]
+        .iter()
+        .map(|&q| {
+            let i = mc.percentile(q)?;
+            Ok(json!({ "quantile": q, "height": i.height.meters(), "windage": i.windage.meters() }))
+        })
+        .collect::<Result<_, Error>>()?;
+    out.insert(
+        "monteCarlo".into(),
+        json!({
+            "impacts": mc.impacts.iter().map(impact_json).collect::<Vec<_>>(),
+            "mean": impact_json(&mc.mean),
+            "covariance": mc.covariance.map(|row| row.map(|c| c.square_meters())),
+            "hitProbability": {
+                "hits": p.hits,
+                "samples": p.samples,
+                "estimate": p.estimate,
+                "clopperPearson": [p.clopper_pearson.0, p.clopper_pearson.1],
+                "wilson": [p.wilson.0, p.wilson.1],
+                "confidenceLevel": p.confidence_level,
+            },
+            "percentiles": percentiles,
+        }),
+    );
+    let sensitivities: Vec<Value> = analysis
+        .sensitivities()?
+        .iter()
+        .map(|s| {
+            let mut row = Map::new();
+            row.insert("input".into(), json!(input_name(s.input)));
+            row.insert("mean".into(), json!(s.mean.si_value()));
+            row.insert(
+                "standardDeviation".into(),
+                json!(s.standard_deviation.si_value()),
+            );
+            row.insert(
+                "heightPerStandardDeviation".into(),
+                json!(s.height_per_standard_deviation.meters()),
+            );
+            row.insert(
+                "windagePerStandardDeviation".into(),
+                json!(s.windage_per_standard_deviation.meters()),
+            );
+            if let Some(e) = s.height_elasticity {
+                row.insert("heightElasticity".into(), json!(e));
+            }
+            if let Some(e) = s.windage_elasticity {
+                row.insert("windageElasticity".into(), json!(e));
+            }
+            Value::Object(row)
+        })
+        .collect();
+    out.insert("sensitivities".into(), Value::Array(sensitivities));
+    let budget = analysis.error_budget()?;
+    out.insert(
+        "errorBudget".into(),
+        json!({
+            "contributions": budget.contributions.iter().map(|c| json!({
+                "input": input_name(c.input),
+                "heightVariance": c.height_variance.square_meters(),
+                "windageVariance": c.windage_variance.square_meters(),
+                "total": c.total.square_meters(),
+                "fraction": c.fraction,
+            })).collect::<Vec<_>>(),
+            "heightVariance": budget.height_variance.square_meters(),
+            "windageVariance": budget.windage_variance.square_meters(),
+        }),
+    );
+    out.insert(
+        "nominalImpact".into(),
+        impact_json(&analysis.nominal_impact()?),
+    );
     Ok(())
 }

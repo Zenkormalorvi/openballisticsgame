@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 openballistics = { path = "../openballistics", default-features = false, features = ["six-dof"] }
+rand_chacha = { version = "0.10", default-features = false }
 serde = { version = "1.0.183", features = ["derive"] }
 serde-wasm-bindgen = "0.6"
 wasm-bindgen = "0.2.100"

@@ -724,3 +724,250 @@ export interface AerodynamicJump {
   /** Toward the rifle's right, rad (positive right). */
   readonly horizontal: number;
 }
+
+/**
+ * A measurement at a distance along the line of sight, with its standard
+ * uncertainty in the same unit: `height` above the line of sight (m),
+ * `windage` (m), `velocity` relative to the ground (m/s) or `timeOfFlight`
+ * (s).
+ */
+export interface Observation {
+  /** Distance along the line of sight, m. */
+  readonly distance: number;
+  /** What was measured. */
+  readonly kind: "height" | "windage" | "velocity" | "timeOfFlight";
+  /** The measured value. */
+  readonly value: number;
+  /** Its standard uncertainty (finite, positive). */
+  readonly uncertainty: number;
+}
+
+/** A shot and the observations made with it. */
+export interface TruingConfiguration {
+  /** The shot, with its nominal muzzle velocity and ballistic coefficient. */
+  readonly shot: Shot;
+  /** The observations. */
+  readonly observations: readonly Observation[];
+}
+
+/**
+ * The settings of a fit. Select at least one parameter.
+ *
+ * - `muzzleVelocity`: fit the muzzle velocity of the first configuration;
+ *   the others move by the same amount.
+ * - `ballisticCoefficientScale`: fit a factor applied to every
+ *   configuration's ballistic coefficient.
+ * - `dragCorrectionKnots`: fit corrections δ at these Mach numbers (at
+ *   least two, increasing, spanning the Mach numbers flown); the drag
+ *   coefficient is multiplied by 1 + δ, linear between knots.
+ * - `observationUncertainty`: `known` (default) takes the uncertainties as
+ *   true; `relativeOnly` scales them by √(χ²/(n − p)) and uses Student-t
+ *   intervals.
+ * - `confidenceLevel`: of the intervals, default 0.95.
+ * - `integrator`: for every trajectory of the fit; default adaptive with
+ *   relative tolerance 1e-12.
+ * - `maxIterations`: default 100.
+ */
+export interface TruingSettings {
+  readonly muzzleVelocity?: boolean;
+  readonly ballisticCoefficientScale?: boolean;
+  readonly dragCorrectionKnots?: readonly number[];
+  readonly observationUncertainty?: "known" | "relativeOnly";
+  readonly confidenceLevel?: number;
+  readonly integrator?: Integrator;
+  readonly maxIterations?: number;
+}
+
+/** A fitted parameter. */
+export type FittedParameter =
+  | { readonly kind: "muzzleVelocity" }
+  | { readonly kind: "ballisticCoefficientScale" }
+  | { readonly kind: "dragCorrection"; readonly mach: number }
+  | { readonly kind: "other" };
+
+/** An estimate with its standard error and two-sided confidence interval. */
+export interface Estimate {
+  readonly value: number;
+  readonly standardError: number;
+  readonly lower: number;
+  readonly upper: number;
+}
+
+/** The result of {@link fitTruing}. */
+export interface TruingResult {
+  /** The fitted parameters, in the order of `estimates`. */
+  readonly parameters: readonly FittedParameter[];
+  /**
+   * Estimates in the order of `parameters`: m/s for the muzzle velocity,
+   * dimensionless for the scale factor and drag corrections.
+   */
+  readonly estimates: readonly Estimate[];
+  /**
+   * Correlation matrix ρ of the parameters (dimensionless); the covariance
+   * of parameters i and j is ρ_ij × standardError_i × standardError_j.
+   */
+  readonly correlation: readonly (readonly number[])[];
+  /** χ² at the solution. */
+  readonly chiSquared: number;
+  /** n − p. */
+  readonly degreesOfFreedom: number;
+  /** Factor applied to the observation uncertainties (1 when known). */
+  readonly uncertaintyScale: number;
+  /** Confidence level of the intervals. */
+  readonly confidenceLevel: number;
+  /** Condition number of the column-scaled Jacobian at the solution. */
+  readonly conditionNumber: number;
+  /** Normalized residuals (y − f)/σ, by configuration. */
+  readonly residuals: readonly (readonly number[])[];
+  /** Iterations taken. */
+  readonly iterations: number;
+}
+
+/** A speed measured at a distance along the line of sight. */
+export interface VelocityAt {
+  /** Distance along the line of sight, m. */
+  readonly distance: number;
+  /** Speed relative to the ground, m/s. */
+  readonly velocity: number;
+}
+
+/** A normal or uniform distribution, in the input's SI unit. */
+export type Distribution =
+  | { readonly kind: "normal"; readonly mean: number; readonly standardDeviation: number }
+  | { readonly kind: "uniform"; readonly low: number; readonly high: number };
+
+/**
+ * The uncertain inputs. For `muzzleVelocity` (m/s),
+ * `ballisticCoefficientScale`, `temperature` (K), `pressure` (Pa),
+ * `relativeHumidity` (0 to 1) and `range` (target distance, m) the
+ * distribution is of the value itself. For `windDownrange`,
+ * `windVertical`, `windCrossrange` (m/s, a uniform wind added to the
+ * shot's) and `elevation`, `windage`, `cant` (rad, added to the shot's
+ * angles) it is of an added amount. The atmospheric inputs need
+ * `siteConditions`.
+ */
+export interface UncertainInputs {
+  readonly muzzleVelocity?: Distribution;
+  readonly ballisticCoefficientScale?: Distribution;
+  readonly windDownrange?: Distribution;
+  readonly windVertical?: Distribution;
+  readonly windCrossrange?: Distribution;
+  readonly temperature?: Distribution;
+  readonly pressure?: Distribution;
+  readonly relativeHumidity?: Distribution;
+  readonly elevation?: Distribution;
+  readonly windage?: Distribution;
+  readonly cant?: Distribution;
+  readonly range?: Distribution;
+}
+
+/** A target in the plane normal to the line of sight. */
+export interface Target {
+  /** Distance along the line of sight, m. */
+  readonly distance: number;
+  /** A circle of `radius` or a rectangle `width` × `height`, m. */
+  readonly shape:
+    | { readonly kind: "circle"; readonly radius: number }
+    | { readonly kind: "rectangle"; readonly width: number; readonly height: number };
+  /** Height of the centre above the line of sight, m. Default 0. */
+  readonly centerHeight?: number;
+  /** Windage of the centre, m. Default 0. */
+  readonly centerWindage?: number;
+}
+
+/**
+ * Site conditions modified by the atmospheric inputs: altitude (m),
+ * station pressure (Pa), temperature (K) and exactly one of
+ * `relativeHumidity` (0 to 1) or `dewPoint` (K).
+ */
+export interface SiteConditions {
+  readonly altitude: number;
+  readonly pressure: number;
+  readonly temperature: number;
+  readonly relativeHumidity?: number;
+  readonly dewPoint?: number;
+  readonly carbonDioxideFraction?: number;
+}
+
+/** An uncertainty analysis of a shot at a target. */
+export interface UncertaintyAnalysis {
+  readonly shot: Shot;
+  readonly target: Target;
+  readonly inputs?: UncertainInputs;
+  /** Needed when temperature, pressure or humidity is uncertain. */
+  readonly siteConditions?: SiteConditions;
+  /** Confidence level of the hit-probability intervals, default 0.95. */
+  readonly confidenceLevel?: number;
+}
+
+/** A point of impact in the target plane, m. */
+export interface Impact {
+  /** Height above the line of sight, m. */
+  readonly height: number;
+  /** Windage, m (positive right). */
+  readonly windage: number;
+}
+
+/** The hit probability of a Monte Carlo analysis. */
+export interface HitProbability {
+  readonly hits: number;
+  readonly samples: number;
+  /** hits / samples. */
+  readonly estimate: number;
+  /** Clopper–Pearson exact interval (the default interval). */
+  readonly clopperPearson: Pair;
+  /** Wilson score interval. */
+  readonly wilson: Pair;
+  readonly confidenceLevel: number;
+}
+
+/** The result of {@link monteCarlo}. */
+export interface MonteCarloResult {
+  /** Every impact, in sampling order. */
+  readonly impacts: readonly Impact[];
+  readonly mean: Impact;
+  /** Sample covariance of (height, windage), m² (square metres), divisor N − 1. */
+  readonly covariance: readonly [Pair, Pair];
+  readonly hitProbability: HitProbability;
+  /** The requested quantiles of height and of windage, each separately. */
+  readonly percentiles: readonly { readonly quantile: number; readonly height: number; readonly windage: number }[];
+}
+
+/** The name of an uncertain input. */
+export type InputName = keyof UncertainInputs | "other";
+
+/** The sensitivity of the impact to one input. */
+export interface Sensitivity {
+  readonly input: InputName;
+  /** The input's mean, in its SI unit (m/s, K, Pa, rad, m or dimensionless). */
+  readonly mean: number;
+  /** The input's standard deviation, in the same unit. */
+  readonly standardDeviation: number;
+  /** (∂height/∂input) × standard deviation: height change per σ, m. */
+  readonly heightPerStandardDeviation: number;
+  /** (∂windage/∂input) × standard deviation: windage change per σ, m. */
+  readonly windagePerStandardDeviation: number;
+  /** (∂h/∂x)(x/h) for inputs that are values; absent otherwise. */
+  readonly heightElasticity?: number;
+  /** (∂w/∂x)(x/w) for inputs that are values; absent otherwise. */
+  readonly windageElasticity?: number;
+}
+
+/** The linearised error budget, largest contribution first. */
+export interface ErrorBudget {
+  readonly contributions: readonly {
+    readonly input: InputName;
+    /** (∂h/∂x)² σ², m². */
+    readonly heightVariance: number;
+    /** (∂w/∂x)² σ², m². */
+    readonly windageVariance: number;
+    /** Sum of both, m². */
+    readonly total: number;
+    /** Fraction of the sum over all inputs. */
+    readonly fraction: number;
+  }[];
+  /** Linearised variance of the height, m². */
+  readonly heightVariance: number;
+  /** Linearised variance of the windage, m². */
+  readonly windageVariance: number;
+}

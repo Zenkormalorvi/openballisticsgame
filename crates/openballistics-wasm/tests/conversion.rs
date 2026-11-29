@@ -513,3 +513,115 @@ fn six_degree_of_freedom_shot_equals_the_core_result() {
         "{error:?}"
     );
 }
+
+#[test]
+fn truing_equals_the_core_result() {
+    use openballistics::truing::{Configuration, Observation, Truing};
+    use openballistics_wasm::analysis::{self, ConfigurationInput, TruingInput};
+    // Observations from the same shot fired 10 m/s slower.
+    let m = Length::from_meters;
+    let slower = Shot::new(
+        core_shot().projectile().clone(),
+        core_shot_atmosphere(),
+        Velocity::from_meters_per_second(840.0),
+    )
+    .with_elevation(Angle::from_radians(0.003))
+    .with_sight_height(m(0.05))
+    .with_muzzle_altitude(m(800.0))
+    .with_cant(Angle::from_radians(0.01))
+    .with_wind(Wind::from_clock(Velocity::from_meters_per_second(4.0), 2.5));
+    let p = slower.trajectory(&[m(100.0), m(200.0), m(300.0)]).unwrap();
+    let (h1, h3, w3) = (
+        p[0].height_above_line_of_sight.meters(),
+        p[2].height_above_line_of_sight.meters(),
+        p[2].windage.meters(),
+    );
+    let (v2, t3) = (p[1].velocity.meters_per_second(), p[2].time.seconds());
+    let configuration: ConfigurationInput = read(&format!(
+        r#"{{ "shot": {SHOT}, "observations": [
+            {{ "distance": 100, "kind": "height", "value": {h1}, "uncertainty": 0.005 }},
+            {{ "distance": 300, "kind": "height", "value": {h3}, "uncertainty": 0.005 }},
+            {{ "distance": 300, "kind": "windage", "value": {w3}, "uncertainty": 0.005 }},
+            {{ "distance": 200, "kind": "velocity", "value": {v2}, "uncertainty": 1 }},
+            {{ "distance": 300, "kind": "timeOfFlight", "value": {t3}, "uncertainty": 0.001 }}
+        ] }}"#
+    ))
+    .unwrap();
+    let settings: TruingInput =
+        read(r#"{ "muzzleVelocity": true, "ballisticCoefficientScale": true }"#).unwrap();
+    // The values as parsed (JSON parsing may differ from the literals in
+    // the last place; JavaScript passes numbers exactly).
+    let parsed: Vec<f64> = configuration.observations.iter().map(|o| o.value).collect();
+    let (h1, h3, w3, v2, t3) = (parsed[0], parsed[1], parsed[2], parsed[3], parsed[4]);
+    let got = analysis::fit_truing(&[configuration], &settings).unwrap();
+    let mps = Velocity::from_meters_per_second;
+    let observations = [
+        Observation::height(m(100.0), m(h1), m(0.005)),
+        Observation::height(m(300.0), m(h3), m(0.005)),
+        Observation::windage(m(300.0), m(w3), m(0.005)),
+        Observation::velocity(m(200.0), mps(v2), mps(1.0)),
+        Observation::time_of_flight(
+            m(300.0),
+            openballistics::units::Time::from_seconds(t3),
+            openballistics::units::Time::from_seconds(0.001),
+        ),
+    ];
+    let shot = core_shot();
+    let expected = Truing::new()
+        .with_muzzle_velocity(true)
+        .with_ballistic_coefficient_scale(true)
+        .fit(&[Configuration::new(&shot, &observations)])
+        .unwrap();
+    assert_eq!(got.estimates.len(), 2);
+    let v = expected.muzzle_velocity().unwrap();
+    let k = expected.ballistic_coefficient_scale().unwrap();
+    assert_eq!(got.estimates[0].value, v.value.meters_per_second());
+    assert_eq!(
+        got.estimates[0].standard_error,
+        v.standard_error.meters_per_second()
+    );
+    assert_eq!(got.estimates[1].value, k.value);
+    assert_eq!(got.estimates[1].standard_error, k.standard_error);
+    assert_eq!(got.chi_squared, expected.chi_squared);
+    // The slower shot is recovered.
+    assert!((got.estimates[0].value - 840.0).abs() < 1e-5);
+}
+
+fn core_shot_atmosphere() -> SiteAtmosphere {
+    SiteAtmosphere::new(SiteConditions::new(
+        Length::from_meters(800.0),
+        Pressure::from_pascals(92_000.0),
+        Temperature::from_kelvin(290.0),
+        Humidity::Relative(0.4),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn analysis_inputs_are_checked() {
+    use openballistics_wasm::analysis::{self, AnalysisInput, TruingInput};
+    assert!(read::<TruingInput>(r#"{ "muzzleVelocity": true, "knots": [1, 2] }"#).is_err());
+    assert!(
+        read::<AnalysisInput>(&format!(
+            r#"{{ "shot": {SHOT}, "target": {{ "distance": 100, "shape": {{ "kind": "circle", "radius": 1 }} }},
+                 "inputs": {{ "muzzleVelocity": {{ "kind": "normal", "mean": 850, "sd": 1 }} }} }}"#
+        ))
+        .is_err()
+    );
+    let input: AnalysisInput = read(&format!(
+        r#"{{ "shot": {SHOT}, "target": {{ "distance": 100, "shape": {{ "kind": "circle", "radius": 1 }} }},
+             "inputs": {{ "muzzleVelocity": {{ "kind": "normal", "mean": 850, "standardDeviation": 1 }} }} }}"#
+    ))
+    .unwrap();
+    for seed in [-1.0, 0.5, 1e16, f64::NAN] {
+        assert!(matches!(
+            analysis::monte_carlo(&input, 4.0, seed, &[]),
+            Err(BindingError::InvalidInput(_))
+        ));
+    }
+    let a = analysis::monte_carlo(&input, 4.0, 7.0, &[0.5]).unwrap();
+    let b = analysis::monte_carlo(&input, 4.0, 7.0, &[0.5]).unwrap();
+    assert_eq!(a, b);
+    let error = analysis::monte_carlo(&input, 1.0, 7.0, &[]).unwrap_err();
+    assert_eq!(ErrorObject::from(&error).kind, "InvalidParameter");
+}

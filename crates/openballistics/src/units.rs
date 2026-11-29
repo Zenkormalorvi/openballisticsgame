@@ -595,6 +595,40 @@ fn kilograms_per_square_meter_per_pound_per_square_inch() -> f64 {
 }
 
 quantity!(
+    /// An area. Stored in square metres.
+    ///
+    /// Also the unit of the variance of a length (for example the variance
+    /// of the point of impact in [`crate::uncertainty`]).
+    Area,
+    from_square_meters,
+    square_meters,
+    "square metres"
+);
+
+impl Area {
+    /// Creates an area from square centimetres (1 cm² = 10⁻⁴ m² exactly).
+    #[must_use]
+    pub fn from_square_centimeters(value: f64) -> Self {
+        Self(value * 1e-4)
+    }
+    /// Returns the area in square centimetres.
+    #[must_use]
+    pub fn square_centimeters(self) -> f64 {
+        self.0 / 1e-4
+    }
+    /// Creates an area from square inches (exact: (0.0254 m)²).
+    #[must_use]
+    pub fn from_square_inches(value: f64) -> Self {
+        Self(value * (METERS_PER_INCH * METERS_PER_INCH))
+    }
+    /// Returns the area in square inches.
+    #[must_use]
+    pub fn square_inches(self) -> f64 {
+        self.0 / (METERS_PER_INCH * METERS_PER_INCH)
+    }
+}
+
+quantity!(
     /// An energy. Stored in joules.
     Energy,
     from_joules,
@@ -734,6 +768,14 @@ mod tests {
         assert!(rel(Length::from_yards(1.0).inches(), 36.0) < 1e-15);
         assert!(rel(Length::from_miles(1.0).yards(), 1760.0) < 1e-15);
         assert!(rel(Length::from_inches(1.0).millimeters(), 25.4) < 1e-15);
+    }
+
+    #[test]
+    fn area_definitions() {
+        // 1 in² = 6.4516 cm² (25.4 mm squared); 1 m² = 10⁴ cm².
+        assert!(rel(Area::from_square_inches(1.0).square_centimeters(), 6.4516) < 1e-15);
+        assert!(rel(Area::from_square_meters(1.0).square_centimeters(), 1e4) < 1e-15);
+        assert!(rel(Area::from_square_centimeters(6.4516).square_inches(), 1.0) < 1e-15);
     }
 
     #[test]

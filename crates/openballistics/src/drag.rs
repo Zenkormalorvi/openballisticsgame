@@ -38,6 +38,157 @@ pub trait DragModel {
     fn mach_range(&self) -> (f64, f64);
 }
 
+impl<T: DragModel + ?Sized> DragModel for &T {
+    fn drag_coefficient(&self, mach: f64) -> Result<f64, Error> {
+        (**self).drag_coefficient(mach)
+    }
+
+    fn mach_range(&self) -> (f64, f64) {
+        (**self).mach_range()
+    }
+}
+
+/// A drag model multiplied by a correction factor that varies with Mach
+/// number: C_D(M) = C_D,base(M) · (1 + δ(M)), with δ interpolated linearly
+/// between corrections δ_j given at Mach knots M_j.
+///
+/// This is the drag-curve adjustment fitted by
+/// [`crate::truing::Truing::with_drag_correction`]. The correction is
+/// defined only between the first and last knot: outside them, and outside
+/// the base model's range, [`DragModel::drag_coefficient`] returns
+/// [`Error::DragCorrectionOutOfRange`] (or the base model's own
+/// [`Error::MachOutOfRange`]). It is never extrapolated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrectedDrag<D> {
+    base: D,
+    /// Knot Mach numbers, strictly increasing; empty for no correction.
+    mach: Vec<f64>,
+    /// δ_j at the knots.
+    correction: Vec<f64>,
+}
+
+impl<D: DragModel> CorrectedDrag<D> {
+    /// The base model corrected by `(Mach number, δ)` pairs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidParameter`] unless there are at least two
+    /// knots, their Mach numbers are finite, non-negative and strictly
+    /// increasing, and every δ is finite and greater than −1 (so the factor
+    /// 1 + δ is positive everywhere).
+    pub fn new(base: D, corrections: &[(f64, f64)]) -> Result<Self, Error> {
+        if corrections.len() < 2 {
+            return Err(Error::InvalidParameter {
+                parameter: "drag correction knots",
+                value: corrections.len() as f64,
+                expected: "at least two knots",
+            });
+        }
+        check_knots(corrections.iter().map(|&(m, _)| m))?;
+        for &(_, delta) in corrections {
+            if !(delta.is_finite() && delta > -1.0) {
+                return Err(Error::InvalidParameter {
+                    parameter: "drag correction",
+                    value: delta,
+                    expected: "a finite correction greater than −1",
+                });
+            }
+        }
+        Ok(Self {
+            base,
+            mach: corrections.iter().map(|&(m, _)| m).collect(),
+            correction: corrections.iter().map(|&(_, d)| d).collect(),
+        })
+    }
+
+    /// The base model with no correction (factor exactly 1).
+    pub(crate) fn unchanged(base: D) -> Self {
+        Self {
+            base,
+            mach: Vec::new(),
+            correction: Vec::new(),
+        }
+    }
+
+    /// The base model.
+    pub fn base(&self) -> &D {
+        &self.base
+    }
+
+    /// Iterates over the corrections as `(Mach number, δ)`.
+    pub fn corrections(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.mach
+            .iter()
+            .copied()
+            .zip(self.correction.iter().copied())
+    }
+
+    /// The factor 1 + δ(M), linear between knots.
+    fn factor(&self, mach: f64) -> Result<f64, Error> {
+        let (Some(&min), Some(&max)) = (self.mach.first(), self.mach.last()) else {
+            return Ok(1.0);
+        };
+        if !(mach.is_finite() && mach >= min && mach <= max) {
+            return Err(Error::DragCorrectionOutOfRange { mach, min, max });
+        }
+        let above = self.mach.partition_point(|&m| m <= mach);
+        let i = above
+            .saturating_sub(1)
+            .min(self.mach.len().saturating_sub(2));
+        let (Some(&m0), Some(&m1), Some(&d0), Some(&d1)) = (
+            self.mach.get(i),
+            self.mach.get(i + 1),
+            self.correction.get(i),
+            self.correction.get(i + 1),
+        ) else {
+            return Err(Error::DragCorrectionOutOfRange { mach, min, max });
+        };
+        let t = (mach - m0) / (m1 - m0);
+        Ok(1.0 + ((1.0 - t) * d0 + t * d1))
+    }
+}
+
+/// Checks that knot Mach numbers are finite, non-negative and strictly
+/// increasing.
+pub(crate) fn check_knots(mach: impl Iterator<Item = f64>) -> Result<(), Error> {
+    let mut previous: Option<f64> = None;
+    for m in mach {
+        if !(m.is_finite() && m >= 0.0) {
+            return Err(Error::InvalidParameter {
+                parameter: "drag correction knot",
+                value: m,
+                expected: "a finite, non-negative Mach number",
+            });
+        }
+        if let Some(p) = previous {
+            if m <= p {
+                return Err(Error::InvalidParameter {
+                    parameter: "drag correction knot",
+                    value: m,
+                    expected: "Mach numbers in strictly increasing order",
+                });
+            }
+        }
+        previous = Some(m);
+    }
+    Ok(())
+}
+
+impl<D: DragModel> DragModel for CorrectedDrag<D> {
+    fn drag_coefficient(&self, mach: f64) -> Result<f64, Error> {
+        let factor = self.factor(mach)?;
+        Ok(self.base.drag_coefficient(mach)? * factor)
+    }
+
+    fn mach_range(&self) -> (f64, f64) {
+        let (lo, hi) = self.base.mach_range();
+        match (self.mach.first(), self.mach.last()) {
+            (Some(&min), Some(&max)) => (lo.max(min), hi.min(max)),
+            _ => (lo, hi),
+        }
+    }
+}
+
 /// A drag coefficient that is the same at every Mach number.
 ///
 /// This is an idealised model. It is useful for closed-form test cases (for

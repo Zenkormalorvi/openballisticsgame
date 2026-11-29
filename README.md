@@ -57,6 +57,27 @@ source and every numerical step under error control.
   sensitivity or table.
 - Ballistic coefficients that are constant or change with speed (velocity
   bands), and conversion of a ballistic coefficient between drag references.
+- Truing (`openballistics::truing`, experimental): fit the muzzle
+  velocity, a ballistic-coefficient scale factor and drag-curve corrections
+  at chosen Mach numbers to observed heights, windages, velocities and
+  times of flight from one or several shots, by weighted nonlinear least
+  squares (Levenberg–Marquardt) with full trajectories of the shot's own
+  model. Reports standard errors, covariance and correlation matrices and
+  confidence intervals (normal, or Student-t when only relative
+  uncertainties are known), and refuses parameters the data cannot
+  determine. Also the ballistic coefficient from two measured velocities.
+- Uncertainty analysis (`openballistics::uncertainty`, experimental):
+  Monte Carlo over normal or uniform uncertainties in muzzle velocity,
+  ballistic coefficient, wind, temperature, pressure, humidity, aim, cant
+  and range, with a caller-supplied random source (reproducible for a
+  given seed); impact mean, covariance and percentiles; hit probability on
+  a circular or rectangular target with Clopper–Pearson and Wilson
+  intervals; sensitivities and elasticities by central differences; and a
+  linearised error budget ranking each input's contribution.
+- Statistical functions (`openballistics::statistics`, experimental): the
+  normal and Student-t distributions and quantiles, the regularized
+  incomplete beta function and its inverse, and binomial confidence
+  intervals.
 - Adaptive fourth-order Runge–Kutta integration with step-doubling error
   control (default), or a fixed step.
 - Drag models (`openballistics::drag`): tabulated drag coefficient versus
@@ -303,8 +324,10 @@ you pass). Inputs and results are plain objects: a shot describes the
 projectile, atmosphere, wind, sight geometry and integrator, and
 `trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`,
 `convertBallisticCoefficient`, `muzzleVelocityAt`, `linearStability`,
-`linearStabilityFromParameters` and `aerodynamicJump` mirror the Rust
-functions. Errors are thrown as `OpenBallisticsError` subclasses
+`linearStabilityFromParameters`, `aerodynamicJump`, `fitTruing`,
+`ballisticCoefficientFromVelocities`, `monteCarlo`, `sensitivities`,
+`errorBudget` and `nominalImpact` mirror the Rust functions. `monteCarlo`
+takes a numeric seed for its ChaCha20 generator. Errors are thrown as `OpenBallisticsError` subclasses
 (`InvalidInputError`, `OutOfRangeError`, `ConvergenceError`,
 `TrajectoryError`) with a stable `kind` and the error's fields in `details`.
 Unknown or misspelled fields in an input object are rejected.
@@ -316,6 +339,8 @@ one with:
 
 ```sh
 cargo run --example pistol_trajectory
+cargo run --example truing
+cargo run --example hit_probability
 ```
 
 TypeScript examples are in [`examples/typescript`](examples/typescript),
@@ -368,6 +393,13 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
 - The default integrator tolerance is tested against a much tighter reference
   and shown to keep integration error more than 100 times below the effect of
   a 1 ft/s change in muzzle velocity.
+- Truing recovers known parameters from noise-free synthetic data to
+  1e-8 relative, and over 400 seeded noisy datasets its 95 % confidence
+  intervals cover the truth at a rate inside the exact binomial 99.9 %
+  acceptance band. Monte Carlo moments and hit probabilities match exact
+  values from independent quadrature (vacuum and straight-line cases)
+  within their statistical error; the statistical functions are checked
+  against closed forms and numerical integration.
 - The WebAssembly build, called through the JavaScript package, is checked
   against the native build on a set of scenarios covering every input kind;
   results agree to 1e-12 relative.
@@ -395,6 +427,12 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   standard 78 % relative humidity. The speed of sound in humid air uses the
   ideal-gas mixture formulation of the standard atmospheres, which omits
   effects of a few parts in 10⁴.
+- Truing and uncertainty analysis use linearised (first-order) confidence
+  intervals and error budgets; they are accurate when the uncertainties
+  are small enough that the impact is nearly linear in the inputs. Monte
+  Carlo hit-probability intervals express sampling error only. A sampled
+  input outside its valid range ends the analysis with an error; values
+  are never clamped.
 - Lead assumes a target moving across the line of sight at constant speed;
   motion toward or away from the shooter is not modelled. The
   powder-temperature relation is whatever the user supplies; interior

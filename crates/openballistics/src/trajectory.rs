@@ -202,6 +202,7 @@ mod modified;
 mod muzzle_velocity;
 #[cfg(feature = "six-dof")]
 mod six_dof;
+mod variation;
 mod wind;
 
 pub use aim::{Lead, ZeroOffset, ZeroSolution};
@@ -209,6 +210,7 @@ pub use modified::{Model, YawOfRepose};
 pub use muzzle_velocity::MuzzleVelocity;
 #[cfg(feature = "six-dof")]
 pub use six_dof::SixDofLaunch;
+pub(crate) use variation::Variation;
 pub use wind::{HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate};
 
 /// A ballistic coefficient, optionally varying with speed.
@@ -307,6 +309,31 @@ impl BallisticCoefficient {
         Ok(Self {
             bands: bands.to_vec(),
         })
+    }
+
+    /// The ballistic coefficient with every band's value multiplied by
+    /// `factor` (the band bounds are unchanged). This applies a fitted
+    /// scale factor k_C such as that of [`crate::truing`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidParameter`] unless every scaled value is
+    /// finite and positive.
+    pub fn scaled(&self, factor: f64) -> Result<Self, Error> {
+        let bands = self
+            .bands
+            .iter()
+            .map(|&(bound, value)| {
+                let scaled = value * factor;
+                check_bc(scaled).map(|()| (bound, scaled))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Self { bands })
+    }
+
+    /// Iterates over the bands as `(lower speed bound, value)`.
+    pub fn bands(&self) -> impl Iterator<Item = (Velocity, ArealDensity)> + '_ {
+        self.bands.iter().copied()
     }
 
     /// Index of the band that contains `airspeed`.
@@ -1116,6 +1143,16 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
         &self.projectile
     }
 
+    /// The muzzle velocity.
+    pub fn muzzle_velocity(&self) -> Velocity {
+        self.muzzle_velocity
+    }
+
+    /// The cant angle.
+    pub fn cant(&self) -> Angle {
+        self.cant
+    }
+
     /// The elevation of the bore relative to the line of sight.
     pub fn elevation(&self) -> Angle {
         self.elevation
@@ -1487,10 +1524,11 @@ fn covered(value: Result<f64, Error>) -> Result<Option<f64>, Error> {
 
 /// Whether an error says that a model was evaluated outside its domain (as
 /// a trial step can do near the edge of that domain).
-fn is_domain_error(e: &Error) -> bool {
+pub(crate) fn is_domain_error(e: &Error) -> bool {
     matches!(
         e,
         Error::MachOutOfRange { .. }
+            | Error::DragCorrectionOutOfRange { .. }
             | Error::AltitudeOutOfRange { .. }
             | Error::WindHeightOutOfRange { .. }
             | Error::YawOutOfRange { .. }

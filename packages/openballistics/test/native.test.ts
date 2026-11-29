@@ -17,19 +17,27 @@ import {
   type AerodynamicCoefficients,
   type DragModel,
   type Interpolation,
+  type Observation,
   type Shot,
+  type UncertaintyAnalysis,
   type SpinProperties,
   type YawOfRepose,
   VERSION,
   aerodynamicJump,
   airAt,
+  ballisticCoefficientFromVelocities,
   convertBallisticCoefficient,
   dragCoefficient,
+  errorBudget,
+  fitTruing,
   init,
   lead,
   linearStability,
   linearStabilityFromParameters,
+  monteCarlo,
   muzzleVelocityAt,
+  nominalImpact,
+  sensitivities,
   trajectory,
   units,
   zero,
@@ -457,6 +465,64 @@ const scenarios: Record<string, () => unknown> = {
     ),
   }),
 };
+
+// The truing and uncertainty scenarios of the Rust example: fixed
+// synthetic observations, and a Monte Carlo run seeded with 42.
+const truingShot: Shot = {
+  projectile: { drag: table("monotoneCubic"), ballisticCoefficient: { value: 210 } },
+  atmosphere: { kind: "standard" },
+  muzzleVelocity: 850,
+  sightHeight: 0.05,
+  elevation: units.fromMilliradians(2.5),
+};
+
+const observations: readonly Observation[] = [
+  { distance: 100, kind: "height", value: 0.129, uncertainty: 0.005 },
+  { distance: 200, kind: "height", value: 0.145, uncertainty: 0.005 },
+  { distance: 300, kind: "height", value: -0.012, uncertainty: 0.005 },
+  { distance: 400, kind: "height", value: -0.386, uncertainty: 0.005 },
+  { distance: 500, kind: "height", value: -0.988, uncertainty: 0.005 },
+  { distance: 50, kind: "velocity", value: 815.6, uncertainty: 1 },
+  { distance: 400, kind: "velocity", value: 640.1, uncertainty: 1 },
+  { distance: 500, kind: "timeOfFlight", value: 0.7072, uncertainty: 0.0005 },
+];
+
+const analysis: UncertaintyAnalysis = {
+  shot: { ...truingShot, wind: { kind: "constant", crossrange: 2 } },
+  target: { distance: 400, shape: { kind: "rectangle", width: 0.5, height: 0.6 }, centerHeight: -0.35, centerWindage: 0.1 },
+  inputs: {
+    muzzleVelocity: { kind: "normal", mean: 850, standardDeviation: 4 },
+    ballisticCoefficientScale: { kind: "uniform", low: 0.97, high: 1.03 },
+    windDownrange: { kind: "normal", mean: 0, standardDeviation: 1 },
+    windVertical: { kind: "uniform", low: -0.5, high: 0.5 },
+    windCrossrange: { kind: "normal", mean: 0, standardDeviation: 1.5 },
+    temperature: { kind: "normal", mean: 290, standardDeviation: 2 },
+    pressure: { kind: "normal", mean: 95000, standardDeviation: 300 },
+    relativeHumidity: { kind: "uniform", low: 0.3, high: 0.7 },
+    elevation: { kind: "normal", mean: 0, standardDeviation: 1e-4 },
+    windage: { kind: "normal", mean: 0, standardDeviation: 1e-4 },
+    cant: { kind: "uniform", low: -0.02, high: 0.02 },
+    range: { kind: "normal", mean: 400, standardDeviation: 2 },
+  },
+  siteConditions: { altitude: 600, pressure: 95000, temperature: 290, relativeHumidity: 0.5 },
+  confidenceLevel: 0.9,
+};
+
+scenarios.truing = () =>
+  fitTruing([{ shot: truingShot, observations }], { muzzleVelocity: true, ballisticCoefficientScale: true });
+scenarios.truingDrag = () =>
+  fitTruing([{ shot: truingShot, observations }], {
+    muzzleVelocity: true,
+    dragCorrectionKnots: [1.4, 2.0, 2.6],
+    observationUncertainty: "relativeOnly",
+    confidenceLevel: 0.9,
+  });
+scenarios.velocityPair = () =>
+  ballisticCoefficientFromVelocities(truingShot, { distance: 0, velocity: 842 }, { distance: 400, velocity: 640.1 }, 1.5);
+scenarios.monteCarlo = () => monteCarlo(analysis, 64, 42, [0.05, 0.5, 0.95]);
+scenarios.sensitivities = () => sensitivities(analysis);
+scenarios.errorBudget = () => errorBudget(analysis);
+scenarios.nominalImpact = () => nominalImpact(analysis);
 
 describe("agreement with the native build", () => {
   it("covers every scenario of the native reference", () => {

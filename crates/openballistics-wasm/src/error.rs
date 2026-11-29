@@ -110,6 +110,18 @@ pub struct ErrorObject {
     /// The last relative change of an iteration that did not converge.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relative_change: Option<f64>,
+    /// The function that did not converge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<&'static str>,
+    /// Index of a fitted parameter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// Number of iterations taken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<usize>,
+    /// χ² reached by a fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chi_squared: Option<f64>,
 }
 
 impl From<&BindingError> for ErrorObject {
@@ -148,6 +160,13 @@ impl From<&BindingError> for ErrorObject {
             },
             Error::MachOutOfRange { mach, min, max } => Self {
                 kind: "MachOutOfRange",
+                mach: Some(mach),
+                min: Some(min),
+                max: Some(max),
+                ..base
+            },
+            Error::DragCorrectionOutOfRange { mach, min, max } => Self {
+                kind: "DragCorrectionOutOfRange",
                 mach: Some(mach),
                 min: Some(min),
                 max: Some(max),
@@ -259,6 +278,31 @@ impl From<&BindingError> for ErrorObject {
             Error::YawOfReposeNotConverged { relative_change } => Self {
                 kind: "YawOfReposeNotConverged",
                 relative_change: Some(relative_change),
+                ..base
+            },
+            Error::SpecialFunctionNotConverged { function } => Self {
+                kind: "SpecialFunctionNotConverged",
+                function: Some(function),
+                ..base
+            },
+            Error::ParametersNotIdentifiable {
+                parameter,
+                index,
+                reason,
+            } => Self {
+                kind: "ParametersNotIdentifiable",
+                parameter: Some(parameter),
+                index: Some(index),
+                reason: Some(reason),
+                ..base
+            },
+            Error::FitNotConverged {
+                iterations,
+                chi_squared,
+            } => Self {
+                kind: "FitNotConverged",
+                iterations: Some(iterations),
+                chi_squared: Some(chi_squared),
                 ..base
             },
             // A variant added to the core after this binding was written:

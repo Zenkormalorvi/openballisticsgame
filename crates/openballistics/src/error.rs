@@ -39,6 +39,17 @@ pub enum Error {
         /// Highest Mach number covered by the table.
         max: f64,
     },
+    /// A drag correction ([`crate::drag::CorrectedDrag`]) was evaluated
+    /// outside the Mach range spanned by its knots, which it never
+    /// extrapolates.
+    DragCorrectionOutOfRange {
+        /// The requested Mach number.
+        mach: f64,
+        /// The first knot's Mach number.
+        min: f64,
+        /// The last knot's Mach number.
+        max: f64,
+    },
     /// An atmosphere model was queried outside the altitudes where it is
     /// valid.
     AltitudeOutOfRange {
@@ -168,6 +179,33 @@ pub enum Error {
         /// The limit, in radians.
         limit_rad: f64,
     },
+    /// A series, continued fraction or iteration of a special function or
+    /// matrix decomposition did not converge.
+    SpecialFunctionNotConverged {
+        /// The function that failed.
+        function: &'static str,
+    },
+    /// A fit was asked for parameters that the observations cannot
+    /// determine: too few observations, a parameter that has no effect on
+    /// any observation, or parameters whose effects the observations cannot
+    /// tell apart.
+    ParametersNotIdentifiable {
+        /// The parameter concerned (for an ill-conditioned fit, the one that
+        /// dominates the least determined combination).
+        parameter: &'static str,
+        /// Its index in the list of fitted parameters.
+        index: usize,
+        /// Why it cannot be determined.
+        reason: &'static str,
+    },
+    /// The least-squares iteration of a fit did not converge within its
+    /// iteration limit.
+    FitNotConverged {
+        /// The number of iterations taken.
+        iterations: usize,
+        /// The weighted sum of squared residuals χ² reached.
+        chi_squared: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -184,6 +222,10 @@ impl fmt::Display for Error {
             Self::MachOutOfRange { mach, min, max } => write!(
                 f,
                 "Mach number {mach} is outside the drag table range [{min}, {max}]"
+            ),
+            Self::DragCorrectionOutOfRange { mach, min, max } => write!(
+                f,
+                "Mach number {mach} is outside the drag correction's knots [{min}, {max}]; the knots must span every Mach number flown"
             ),
             Self::AltitudeOutOfRange {
                 altitude_m,
@@ -262,6 +304,24 @@ impl fmt::Display for Error {
             Self::YawOfReposeTooLarge { yaw_rad, limit_rad } => write!(
                 f,
                 "the yaw of repose {yaw_rad} rad exceeds the limit {limit_rad} rad of the modified point-mass model's small-yaw assumptions"
+            ),
+            Self::SpecialFunctionNotConverged { function } => {
+                write!(f, "the evaluation of the {function} did not converge")
+            }
+            Self::ParametersNotIdentifiable {
+                parameter,
+                index,
+                reason,
+            } => write!(
+                f,
+                "the fitted parameter {index} ({parameter}) cannot be determined from the observations: {reason}"
+            ),
+            Self::FitNotConverged {
+                iterations,
+                chi_squared,
+            } => write!(
+                f,
+                "the fit did not converge in {iterations} iterations (chi-squared {chi_squared}); check the observations and the starting shot"
             ),
         }
     }

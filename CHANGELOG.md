@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `truing` module (experimental): `Truing` fits the muzzle velocity, a
+  ballistic-coefficient scale factor and drag corrections at Mach knots to
+  `Observation`s (height, windage, velocity, time of flight) of one or more
+  `Configuration`s by Levenberg–Marquardt least squares, returning a
+  `TruingResult` with typed `ParameterEstimate`s (estimate, standard error,
+  confidence interval) and the correlation matrix; `ObservationUncertainty::RelativeOnly`
+  estimates the uncertainty scale and uses Student-t intervals;
+  `ballistic_coefficient_from_velocities` fits two measured velocities.
+- `uncertainty` module (experimental): `UncertaintyAnalysis` with
+  `monte_carlo` (impacts, mean, covariance, percentiles, hit probability
+  with Clopper–Pearson and Wilson intervals), `sensitivities`,
+  `error_budget` and `nominal_impact` (sensitivities as the impact change
+  per standard deviation with elasticities, variances as `Area`), over
+  `UncertainInputs` with normal
+  or uniform `Distribution`s, for circular or rectangular `Target`s. Random
+  numbers come from any caller-supplied `RandomSource` (any
+  `FnMut() -> u64`); no generator is bundled.
+- `statistics` module (experimental): normal and Student-t distribution
+  functions and quantiles, the regularized incomplete beta function and
+  its quantile, Clopper–Pearson and Wilson intervals, uniform and normal
+  deviates.
+- `drag::CorrectedDrag`, a drag model times a correction factor linear in
+  Mach number between knots; `DragModel` for references to drag models.
+- `BallisticCoefficient::scaled` and `bands`; `Shot::muzzle_velocity` and
+  `Shot::cant`.
+- `units::Area` (square metres, square centimetres, square inches).
+- Errors `SpecialFunctionNotConverged`, `ParametersNotIdentifiable`,
+  `FitNotConverged` and `DragCorrectionOutOfRange`.
+- In the JavaScript package: `fitTruing`,
+  `ballisticCoefficientFromVelocities`, `monteCarlo` (seeded ChaCha20),
+  `sensitivities`, `errorBudget` and `nominalImpact`, and the new error
+  kinds.
+- Examples `truing` and `hit_probability`.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

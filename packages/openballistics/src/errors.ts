@@ -22,6 +22,8 @@
  *   `yawOfReposeLimit` (`yaw`, `max` in rad).
  * - `YawOfReposeNotConverged`: the yaw of repose of the modified point-mass
  *   model did not converge (`relativeChange`: the last relative change).
+ * - `DragCorrectionOutOfRange`: a fit's drag-correction knots do not span
+ *   the Mach numbers flown (`mach`, knots `min` to `max`).
  * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
  *   `TemperatureOutOfRange`: a model was evaluated outside its range.
  * - `NotMovingDownrange`: the projectile stopped moving along the line of
@@ -32,6 +34,11 @@
  * - `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`: the
  *   integration could not complete.
  * - `ZeroNotConverged`, `LeadNotConverged`: an iteration did not converge.
+ * - `ParametersNotIdentifiable`: a fit's observations cannot determine
+ *   the fitted parameter `index` (named `parameter`); see `reason`.
+ * - `FitNotConverged`: a fit did not converge (`iterations`, `chiSquared`).
+ * - `SpecialFunctionNotConverged`: a statistical function or matrix
+ *   decomposition did not converge (`function`).
  * - `Other`: an error kind added to the library after this package's
  *   mapping; see the message.
  */
@@ -46,6 +53,12 @@ export type ErrorDetails =
     }
   | { readonly kind: "InvalidDragTable"; readonly reason: string; readonly row: number }
   | { readonly kind: "MachOutOfRange"; readonly mach: number; readonly min: number; readonly max: number }
+  | {
+      readonly kind: "DragCorrectionOutOfRange";
+      readonly mach: number;
+      readonly min: number;
+      readonly max: number;
+    }
   | {
       readonly kind: "AltitudeOutOfRange";
       readonly altitude: number;
@@ -78,6 +91,14 @@ export type ErrorDetails =
   | { readonly kind: "YawOutOfRange"; readonly yaw: number; readonly min: number; readonly max: number }
   | { readonly kind: "YawOfReposeNotConverged"; readonly relativeChange: number }
   | { readonly kind: "YawOfReposeTooLarge"; readonly yaw: number; readonly max: number }
+  | { readonly kind: "SpecialFunctionNotConverged"; readonly function: string }
+  | {
+      readonly kind: "ParametersNotIdentifiable";
+      readonly parameter: string;
+      readonly index: number;
+      readonly reason: string;
+    }
+  | { readonly kind: "FitNotConverged"; readonly iterations: number; readonly chiSquared: number }
   | { readonly kind: "Other" };
 
 /** The kind of an error: a stable name. */
@@ -105,12 +126,14 @@ export class OpenBallisticsError extends Error {
 /**
  * An input object or value is invalid (kinds `InvalidInput`,
  * `InvalidParameter`, `InvalidDragTable`, `InvalidCoefficientTable`,
- * `MissingProjectileData`).
+ * `MissingProjectileData`), or a fit's observations cannot determine its
+ * parameters (`ParametersNotIdentifiable`).
  */
 export class InvalidInputError extends OpenBallisticsError {}
 
 /**
  * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
+ * `DragCorrectionOutOfRange`,
  * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`,
  * `YawOutOfRange`, `YawOfReposeTooLarge`, `GyroscopicallyUnstable`).
  */
@@ -119,7 +142,8 @@ export class OutOfRangeError extends OpenBallisticsError {}
 /**
  * A numerical method did not complete or converge (kinds
  * `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`,
- * `ZeroNotConverged`, `LeadNotConverged`, `YawOfReposeNotConverged`).
+ * `ZeroNotConverged`, `LeadNotConverged`, `YawOfReposeNotConverged`,
+ * `FitNotConverged`, `SpecialFunctionNotConverged`).
  */
 export class ConvergenceError extends OpenBallisticsError {}
 
@@ -135,6 +159,7 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   InvalidParameter: InvalidInputError,
   InvalidDragTable: InvalidInputError,
   MachOutOfRange: OutOfRangeError,
+  DragCorrectionOutOfRange: OutOfRangeError,
   AltitudeOutOfRange: OutOfRangeError,
   WindHeightOutOfRange: OutOfRangeError,
   TemperatureOutOfRange: OutOfRangeError,
@@ -152,6 +177,9 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   YawOutOfRange: OutOfRangeError,
   YawOfReposeNotConverged: ConvergenceError,
   YawOfReposeTooLarge: OutOfRangeError,
+  SpecialFunctionNotConverged: ConvergenceError,
+  ParametersNotIdentifiable: InvalidInputError,
+  FitNotConverged: ConvergenceError,
   Other: OpenBallisticsError,
 };
 

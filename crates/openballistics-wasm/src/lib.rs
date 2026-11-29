@@ -21,6 +21,7 @@
 
 extern crate alloc;
 
+pub mod analysis;
 pub mod api;
 pub mod error;
 pub mod input;
@@ -35,6 +36,7 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+use crate::analysis::{AnalysisInput, ConfigurationInput, TruingInput, VelocityAtInput};
 use crate::error::{BindingError, ErrorObject};
 use crate::input::{
     AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
@@ -219,6 +221,104 @@ pub fn aerodynamic_jump_js(spin: JsValue, conditions: JsValue) -> Result<JsValue
     let spin: SpinInput = from_js("spin", spin)?;
     let conditions: MuzzleConditionsInput = from_js("conditions", conditions)?;
     to_js(api::aerodynamic_jump(&spin, &conditions))
+}
+
+/// Fits muzzle velocity, ballistic-coefficient scale and drag corrections
+/// to observations. See `openballistics::truing::Truing::fit`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = fitTruing)]
+pub fn fit_truing_js(configurations: JsValue, settings: JsValue) -> Result<JsValue, JsValue> {
+    let configurations: alloc::vec::Vec<ConfigurationInput> =
+        from_js("configurations", configurations)?;
+    let settings: TruingInput = from_js("settings", settings)?;
+    to_js(analysis::fit_truing(&configurations, &settings))
+}
+
+/// Fits muzzle velocity and ballistic-coefficient scale to two measured
+/// velocities. See
+/// `openballistics::truing::ballistic_coefficient_from_velocities`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = ballisticCoefficientFromVelocities)]
+pub fn ballistic_coefficient_from_velocities_js(
+    shot: JsValue,
+    near: JsValue,
+    far: JsValue,
+    uncertainty: f64,
+) -> Result<JsValue, JsValue> {
+    let shot: ShotInput = from_js("shot", shot)?;
+    let near: VelocityAtInput = from_js("near", near)?;
+    let far: VelocityAtInput = from_js("far", far)?;
+    to_js(analysis::ballistic_coefficient_from_velocities(
+        &shot,
+        near,
+        far,
+        uncertainty,
+    ))
+}
+
+/// Monte Carlo analysis with a ChaCha20 generator seeded with `seed`. See
+/// `openballistics::uncertainty::UncertaintyAnalysis::monte_carlo`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = monteCarlo)]
+pub fn monte_carlo_js(
+    analysis: JsValue,
+    samples: f64,
+    seed: f64,
+    percentiles: JsValue,
+) -> Result<JsValue, JsValue> {
+    let input: AnalysisInput = from_js("analysis", analysis)?;
+    let percentiles: Option<alloc::vec::Vec<f64>> = from_js("percentiles", percentiles)?;
+    to_js(analysis::monte_carlo(
+        &input,
+        samples,
+        seed,
+        &percentiles.unwrap_or_default(),
+    ))
+}
+
+/// The sensitivity of the impact to each uncertain input. See
+/// `openballistics::uncertainty::UncertaintyAnalysis::sensitivities`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = sensitivities)]
+pub fn sensitivities_js(analysis: JsValue) -> Result<JsValue, JsValue> {
+    let input: AnalysisInput = from_js("analysis", analysis)?;
+    to_js(analysis::sensitivities(&input))
+}
+
+/// The linearised error budget. See
+/// `openballistics::uncertainty::UncertaintyAnalysis::error_budget`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = errorBudget)]
+pub fn error_budget_js(analysis: JsValue) -> Result<JsValue, JsValue> {
+    let input: AnalysisInput = from_js("analysis", analysis)?;
+    to_js(analysis::error_budget(&input))
+}
+
+/// The impact with every uncertain input at its mean. See
+/// `openballistics::uncertainty::UncertaintyAnalysis::nominal_impact`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = nominalImpact)]
+pub fn nominal_impact_js(analysis: JsValue) -> Result<JsValue, JsValue> {
+    let input: AnalysisInput = from_js("analysis", analysis)?;
+    to_js(analysis::nominal_impact(&input))
 }
 
 /// The version of the core library.
