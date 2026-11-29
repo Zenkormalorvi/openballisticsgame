@@ -277,10 +277,13 @@ fn zero_with_drag_hits_the_zero_point() {
         .with_elevation(sol.elevation)
         .with_windage(sol.windage);
     let p = zeroed.trajectory(&[r]).unwrap()[0];
+    // The zero solver stops when the miss is within max(1e-9 m, 1e-9 × distance).
+    let tolerance = (1e-9 * r.meters()).max(1e-9);
     assert!(
-        (p.height_above_line_of_sight.meters() - Length::from_inches(1.0).meters()).abs() < 1e-9
+        (p.height_above_line_of_sight.meters() - Length::from_inches(1.0).meters()).abs()
+            <= tolerance
     );
-    assert!((p.windage.meters() - Length::from_inches(-0.5).meters()).abs() < 1e-9);
+    assert!((p.windage.meters() - Length::from_inches(-0.5).meters()).abs() <= tolerance);
     let zeros = zeroed
         .zero_ranges(Length::from_yards(600.0), Length::from_inches(1.0))
         .unwrap();

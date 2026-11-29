@@ -24,12 +24,12 @@ use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, LinearStability, SpinProperties,
-    StabilityParameters, Twist, linear_stability,
+    StabilityParameters, Twist, YawCoefficientTable, linear_stability,
 };
 use openballistics::trajectory::{
-    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity,
-    Projectile, RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, ZeroOffset,
-    convert_ballistic_coefficient,
+    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, Model, MuzzleVelocity,
+    Projectile, RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, YawOfRepose,
+    ZeroOffset, convert_ballistic_coefficient,
 };
 use openballistics::units::{
     Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
@@ -84,6 +84,15 @@ fn points(table: &[TrajectoryPoint]) -> Value {
                 }
                 if let Some(x) = p.dynamic_stability {
                     row.insert("dynamicStability".into(), json!(x));
+                }
+                if let Some(a) = p.yaw_of_repose {
+                    row.insert("yawOfRepose".into(), json!(a.radians()));
+                }
+                if let Some(a) = p.yaw_of_repose_vertical {
+                    row.insert("yawOfReposeVertical".into(), json!(a.radians()));
+                }
+                if let Some(a) = p.yaw_of_repose_horizontal {
+                    row.insert("yawOfReposeHorizontal".into(), json!(a.radians()));
                 }
                 Value::Object(row)
             })
@@ -155,6 +164,25 @@ fn spin_properties() -> Result<SpinProperties, Error> {
         (3.0, -8.0),
     ])?)
     .with_magnus_moment(CoefficientTable::new(&[(0.0, -2.0), (3.0, -0.3)])?))
+}
+
+/// [`spin_properties`] with the further (equally arbitrary) data of the
+/// modified point-mass model.
+fn modified_point_mass_properties() -> Result<SpinProperties, Error> {
+    let deg = Angle::from_degrees;
+    Ok(spin_properties()?
+        .with_magnus_force(CoefficientTable::new(&[(0.0, 0.4), (3.0, 0.2)])?)
+        .with_yaw_drag(CoefficientTable::new(&[
+            (0.0, 2.9),
+            (1.2, 6.5),
+            (3.0, 4.0),
+        ])?)
+        .with_overturning_moment_yaw_term(CoefficientTable::new(&[(0.0, -4.3), (3.0, -4.4)])?)
+        .with_yaw_dependent_magnus_moment(YawCoefficientTable::new(&[
+            (0.0, [(deg(0.0), -2.0), (deg(5.0), 0.05), (deg(20.0), 0.05)]),
+            (1.1, [(deg(0.0), -1.3), (deg(4.0), 0.05), (deg(20.0), 0.05)]),
+            (3.0, [(deg(0.0), -0.3), (deg(2.0), 0.1), (deg(20.0), 0.1)]),
+        ])?))
 }
 
 fn stability_json(s: &LinearStability) -> Value {
@@ -418,6 +446,56 @@ fn main() -> Result<(), Error> {
         "spinRotationJump".into(),
         trajectory(&shot, &meters(100.0, 10))?,
     );
+
+    // The modified point-mass model with each yaw-of-repose formula, in a
+    // wind that varies with height, with the rotation of the earth.
+    let projectile = Projectile::from_mass_and_diameter(
+        table(Interpolation::MonotoneCubic)?,
+        Mass::from_grains(168.0),
+        Length::from_inches(0.308),
+        1.05,
+    )?
+    .with_spin(modified_point_mass_properties()?);
+    let wind = HeightProfileWind::new(&[
+        (
+            Length::from_meters(-20.0),
+            Wind::new(
+                Velocity::from_meters_per_second(-1.0),
+                Velocity::from_meters_per_second(0.0),
+                Velocity::from_meters_per_second(2.0),
+            ),
+        ),
+        (
+            Length::from_meters(40.0),
+            Wind::new(
+                Velocity::from_meters_per_second(1.0),
+                Velocity::from_meters_per_second(0.2),
+                Velocity::from_meters_per_second(5.0),
+            ),
+        ),
+    ])?;
+    let mut modified = Map::new();
+    for (name, yaw_of_repose) in [
+        ("lieskeReiter", YawOfRepose::LieskeReiter),
+        ("classical", YawOfRepose::Classical),
+        ("bradley", YawOfRepose::Bradley),
+    ] {
+        let shot = Shot::new(
+            projectile.clone(),
+            StandardAtmosphere::new(),
+            Velocity::from_feet_per_second(2650.0),
+        )
+        .with_wind(wind.clone())
+        .with_earth_rotation(EarthRotation::new(
+            Angle::from_degrees(47.0),
+            Angle::from_degrees(250.0),
+        )?)
+        .with_elevation(Angle::from_milliradians(9.0))
+        .with_model(Model::ModifiedPointMass { yaw_of_repose });
+        modified.insert(name.into(), trajectory(&shot, &yards(100.0, 10))?);
+    }
+    out.insert("modifiedPointMass".into(), Value::Object(modified));
+
     let coefficients = AerodynamicCoefficients::default()
         .with_drag(0.33)
         .with_lift_force(2.7)

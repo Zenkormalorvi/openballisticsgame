@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Modified point-mass model: `trajectory::Model` (`PointMass`, the
+  default, and `ModifiedPointMass`), `trajectory::YawOfRepose`
+  (`LieskeReiter`, the default, `Classical` and `Bradley`) and
+  `Shot::with_model`, `Shot::with_yaw_of_repose_limit` (default 5°);
+  `TrajectoryPoint::yaw_of_repose`,
+  `yaw_of_repose_vertical` and `yaw_of_repose_horizontal`. Spin drift is
+  the windage of the modified point-mass solution.
+- `SpinProperties::with_magnus_force`, `with_yaw_drag`,
+  `with_overturning_moment_yaw_term` and
+  `with_yaw_dependent_magnus_moment`, with their getters;
+  `stability::YawCoefficientTable` (a coefficient versus Mach number and
+  total angle of attack); `AerodynamicCoefficients::magnus_force`.
+- Error variants `YawOutOfRange`, `YawOfReposeNotConverged` and
+  `YawOfReposeTooLarge`.
+- In the JavaScript package: the `model` shot field, the `magnusForce`,
+  `yawDrag`, `overturningMomentYawTerm` and `yawDependentMagnusMoment`
+  spin properties, the optional `magnusForce` coefficient, the
+  `yawOfRepose`, `yawOfReposeVertical` and `yawOfReposeHorizontal`
+  results, the `yawOfReposeLimit` shot field, and the `YawOutOfRange`,
+  `YawOfReposeNotConverged` and `YawOfReposeTooLarge` error kinds.
+
 - JavaScript and TypeScript package `openballistics` (in
   `packages/openballistics`) over a WebAssembly build of the library:
   `init`, `trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`,
@@ -51,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helpers for moments of inertia and revolutions per minute.
 
 ### Changed
+
+- Zeroing and lead now stop when the miss is within max(1e-9 m, 1e-9 × distance) (about 1e-9 rad) instead of a fixed 1e-9 m, so they converge at the default integrator's resolution at long range. Zero-range search is unchanged.
 
 - Breaking: `Integrator::AdaptiveRungeKutta4` now holds an
   `AdaptiveTolerances` value (`Integrator::AdaptiveRungeKutta4(tolerances)`)

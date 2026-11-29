@@ -22,10 +22,11 @@ use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions};
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, SpinProperties, StabilityParameters, Twist,
+    YawCoefficientTable,
 };
 use openballistics::trajectory::{
-    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity,
-    Projectile, RangeSegmentedWind, Shot, Wind, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, Model, MuzzleVelocity,
+    Projectile, RangeSegmentedWind, Shot, Wind, YawOfRepose, ZeroOffset,
 };
 use openballistics::units::{
     Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
@@ -180,6 +181,48 @@ impl CoefficientTableInput {
     }
 }
 
+/// One Mach row of a yaw-dependent coefficient table.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YawCoefficientRowInput {
+    /// Mach number.
+    pub mach: f64,
+    /// `[total angle of attack (rad), coefficient]` points.
+    pub points: Vec<(f64, f64)>,
+}
+
+/// A coefficient tabulated against Mach number and total angle of attack.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct YawCoefficientTableInput {
+    /// The rows, one per Mach number.
+    pub rows: Vec<YawCoefficientRowInput>,
+}
+
+impl YawCoefficientTableInput {
+    /// Builds the core table.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructor.
+    pub fn build(&self) -> Result<YawCoefficientTable, BindingError> {
+        let rows: Vec<(f64, Vec<(Angle, f64)>)> = self
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.mach,
+                    row.points
+                        .iter()
+                        .map(|&(a, c)| (Angle::from_radians(a), c))
+                        .collect(),
+                )
+            })
+            .collect();
+        Ok(YawCoefficientTable::new(&rows)?)
+    }
+}
+
 /// The direction of a rifling twist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,6 +288,19 @@ pub struct SpinInput {
     /// Magnus moment coefficient C_Mpα.
     #[serde(default)]
     pub magnus_moment: Option<CoefficientTableInput>,
+    /// Magnus force coefficient C_Npα.
+    #[serde(default)]
+    pub magnus_force: Option<CoefficientTableInput>,
+    /// Yaw drag coefficient C_Dδ².
+    #[serde(default)]
+    pub yaw_drag: Option<CoefficientTableInput>,
+    /// Yaw term C_Mα2 of the overturning moment coefficient.
+    #[serde(default)]
+    pub overturning_moment_yaw_term: Option<CoefficientTableInput>,
+    /// Magnus moment coefficient versus Mach number and total angle of
+    /// attack.
+    #[serde(default)]
+    pub yaw_dependent_magnus_moment: Option<YawCoefficientTableInput>,
 }
 
 impl SpinInput {
@@ -276,6 +332,18 @@ impl SpinInput {
         if let Some(t) = &self.magnus_moment {
             spin = spin.with_magnus_moment(t.build()?);
         }
+        if let Some(t) = &self.magnus_force {
+            spin = spin.with_magnus_force(t.build()?);
+        }
+        if let Some(t) = &self.yaw_drag {
+            spin = spin.with_yaw_drag(t.build()?);
+        }
+        if let Some(t) = &self.overturning_moment_yaw_term {
+            spin = spin.with_overturning_moment_yaw_term(t.build()?);
+        }
+        if let Some(t) = &self.yaw_dependent_magnus_moment {
+            spin = spin.with_yaw_dependent_magnus_moment(t.build()?);
+        }
         Ok(spin)
     }
 }
@@ -294,6 +362,9 @@ pub struct CoefficientsInput {
     pub pitch_damping: f64,
     /// C_Mpα.
     pub magnus_moment: f64,
+    /// C_Npα (absent: zero; it does not enter the linear theory).
+    #[serde(default)]
+    pub magnus_force: f64,
 }
 
 impl CoefficientsInput {
@@ -306,6 +377,7 @@ impl CoefficientsInput {
             .with_overturning_moment(self.overturning_moment)
             .with_pitch_damping(self.pitch_damping)
             .with_magnus_moment(self.magnus_moment)
+            .with_magnus_force(self.magnus_force)
     }
 }
 
@@ -853,6 +925,57 @@ impl IntegratorInput {
     }
 }
 
+/// The formula for the yaw of repose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum YawOfReposeInput {
+    /// McCoy (9.56).
+    #[default]
+    LieskeReiter,
+    /// McCoy (9.57).
+    Classical,
+    /// McCoy (9.61).
+    Bradley,
+}
+
+/// The trajectory model.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ModelInput {
+    /// The point-mass model.
+    PointMass,
+    /// The modified point-mass model; an absent formula keeps the core
+    /// default.
+    ModifiedPointMass {
+        /// The yaw-of-repose formula.
+        #[serde(default)]
+        yaw_of_repose: Option<YawOfReposeInput>,
+    },
+}
+
+impl ModelInput {
+    /// The core model.
+    #[must_use]
+    pub fn build(&self) -> Model {
+        match *self {
+            Self::PointMass => Model::PointMass,
+            Self::ModifiedPointMass { yaw_of_repose } => Model::ModifiedPointMass {
+                yaw_of_repose: match yaw_of_repose {
+                    None => YawOfRepose::default(),
+                    Some(YawOfReposeInput::LieskeReiter) => YawOfRepose::LieskeReiter,
+                    Some(YawOfReposeInput::Classical) => YawOfRepose::Classical,
+                    Some(YawOfReposeInput::Bradley) => YawOfRepose::Bradley,
+                },
+            },
+        }
+    }
+}
+
 /// A shot. Angles in radians, lengths in metres, speeds in m/s, gravity in
 /// m/s². Absent optional fields keep the core defaults of `Shot::new`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -903,6 +1026,12 @@ pub struct ShotInput {
     /// Whether to apply the aerodynamic jump due to the wind at the muzzle.
     #[serde(default)]
     pub aerodynamic_jump: Option<bool>,
+    /// The trajectory model.
+    #[serde(default)]
+    pub model: Option<ModelInput>,
+    /// The largest yaw of repose accepted, rad.
+    #[serde(default)]
+    pub yaw_of_repose_limit: Option<f64>,
 }
 
 impl ShotInput {
@@ -957,6 +1086,12 @@ impl ShotInput {
         }
         if let Some(jump) = self.aerodynamic_jump {
             shot = shot.with_aerodynamic_jump(jump);
+        }
+        if let Some(model) = &self.model {
+            shot = shot.with_model(model.build());
+        }
+        if let Some(limit) = self.yaw_of_repose_limit {
+            shot = shot.with_yaw_of_repose_limit(Angle::from_radians(limit));
         }
         Ok(shot)
     }

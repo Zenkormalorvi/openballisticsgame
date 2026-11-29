@@ -104,6 +104,12 @@ pub struct ErrorObject {
     /// Gyroscopic stability factor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stability_factor: Option<f64>,
+    /// The total angle of attack requested, rad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaw: Option<f64>,
+    /// The last relative change of an iteration that did not converge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_change: Option<f64>,
 }
 
 impl From<&BindingError> for ErrorObject {
@@ -235,6 +241,24 @@ impl From<&BindingError> for ErrorObject {
             Error::GyroscopicallyUnstable { stability_factor } => Self {
                 kind: "GyroscopicallyUnstable",
                 stability_factor: Some(stability_factor),
+                ..base
+            },
+            Error::YawOutOfRange { yaw_rad, max_rad } => Self {
+                kind: "YawOutOfRange",
+                yaw: Some(yaw_rad),
+                min: Some(0.0),
+                max: Some(max_rad),
+                ..base
+            },
+            Error::YawOfReposeTooLarge { yaw_rad, limit_rad } => Self {
+                kind: "YawOfReposeTooLarge",
+                yaw: Some(yaw_rad),
+                max: Some(limit_rad),
+                ..base
+            },
+            Error::YawOfReposeNotConverged { relative_change } => Self {
+                kind: "YawOfReposeNotConverged",
+                relative_change: Some(relative_change),
                 ..base
             },
             // A variant added to the core after this binding was written:

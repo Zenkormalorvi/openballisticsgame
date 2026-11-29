@@ -12,9 +12,10 @@
 use openballistics::atmosphere::{Humidity, SiteAtmosphere, SiteConditions, StandardAtmosphere};
 use openballistics::drag::{DragTable, Interpolation};
 use openballistics::effects::EarthRotation;
-use openballistics::stability::{CoefficientTable, SpinProperties, Twist};
+use openballistics::stability::{CoefficientTable, SpinProperties, Twist, YawCoefficientTable};
 use openballistics::trajectory::{
-    AdaptiveTolerances, BallisticCoefficient, Integrator, Projectile, Shot, Wind, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Model, Projectile, Shot, Wind,
+    YawOfRepose, ZeroOffset,
 };
 use openballistics::units::{
     Angle, AngularVelocity, ArealDensity, Length, Mass, MomentOfInertia, Pressure, Temperature,
@@ -188,6 +189,13 @@ const SPIN_SHOT: &str = r#"{
 }"#;
 
 fn core_spin_shot() -> Shot<DragTable, StandardAtmosphere> {
+    core_spin_shot_with(|spin| spin, Model::PointMass)
+}
+
+fn core_spin_shot_with(
+    extra: impl Fn(SpinProperties) -> SpinProperties,
+    model: Model,
+) -> Shot<DragTable, StandardAtmosphere> {
     let drag = DragTable::new(&[(0.0, 0.14), (1.0, 0.43), (2.5, 0.32)]).unwrap();
     let d = Length::from_meters(0.007_823_2);
     let m = Mass::from_kilograms(0.0109);
@@ -207,6 +215,7 @@ fn core_spin_shot() -> Shot<DragTable, StandardAtmosphere> {
     .with_lift_force(CoefficientTable::new(&[(0.0, 1.7), (2.5, 2.8)]).unwrap())
     .with_pitch_damping(CoefficientTable::new(&[(0.0, 1.2), (1.2, -3.6), (2.5, -8.2)]).unwrap())
     .with_magnus_moment(CoefficientTable::new(&[(0.0, -2.6), (2.5, -0.3)]).unwrap());
+    let spin = extra(spin);
     let projectile = Projectile::from_mass_and_diameter(drag, m, d, 1.0)
         .unwrap()
         .with_spin(spin);
@@ -234,6 +243,7 @@ fn core_spin_shot() -> Shot<DragTable, StandardAtmosphere> {
             .with_velocity(Velocity::from_meters_per_second(1e-9))
             .with_spin(AngularVelocity::from_radians_per_second(1e-8)),
     ))
+    .with_model(model)
 }
 
 #[test]
@@ -284,4 +294,136 @@ fn spin_errors_keep_their_kind_and_fields() {
     assert!(object.stability_factor.unwrap() < 1.0);
     let typo = SPIN_SHOT.replace("\"direction\": \"right\"", "\"direction\": \"clockwise\"");
     assert!(read::<ShotInput>(&typo).is_err());
+}
+
+#[test]
+fn modified_point_mass_shot_equals_the_core_result() {
+    let extra = r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] },
+            "magnusForce": { "points": [[0, 0.4], [2.5, 0.2]], "interpolation": "linear" },
+            "yawDrag": { "points": [[0, 2.9], [2.5, 4.4]] },
+            "overturningMomentYawTerm": { "points": [[0, -4.3], [2.5, -4.4]] },
+            "yawDependentMagnusMoment": { "rows": [
+                { "mach": 0, "points": [[0, -2.6], [0.1, 0.06]] },
+                { "mach": 2.5, "points": [[0, -0.33], [0.05, 0.1]] }
+            ] }"#;
+    let core_extra = |spin: SpinProperties| {
+        spin.with_magnus_force(
+            CoefficientTable::with_interpolation(&[(0.0, 0.4), (2.5, 0.2)], Interpolation::Linear)
+                .unwrap(),
+        )
+        .with_yaw_drag(CoefficientTable::new(&[(0.0, 2.9), (2.5, 4.4)]).unwrap())
+        .with_overturning_moment_yaw_term(
+            CoefficientTable::new(&[(0.0, -4.3), (2.5, -4.4)]).unwrap(),
+        )
+        .with_yaw_dependent_magnus_moment(
+            YawCoefficientTable::new(&[
+                (
+                    0.0,
+                    [
+                        (Angle::from_radians(0.0), -2.6),
+                        (Angle::from_radians(0.1), 0.06),
+                    ],
+                ),
+                (
+                    2.5,
+                    [
+                        (Angle::from_radians(0.0), -0.33),
+                        (Angle::from_radians(0.05), 0.1),
+                    ],
+                ),
+            ])
+            .unwrap(),
+        )
+    };
+    let ranges = [0.0, 200.0, 600.0];
+    let core_ranges: Vec<Length> = ranges.iter().map(|&r| Length::from_meters(r)).collect();
+    for (name, variant) in [
+        (None, YawOfRepose::LieskeReiter),
+        (Some("lieskeReiter"), YawOfRepose::LieskeReiter),
+        (Some("classical"), YawOfRepose::Classical),
+        (Some("bradley"), YawOfRepose::Bradley),
+    ] {
+        let model = match name {
+            None => r#""model": { "kind": "modifiedPointMass" },"#.to_string(),
+            Some(n) => {
+                format!(r#""model": {{ "kind": "modifiedPointMass", "yawOfRepose": "{n}" }},"#)
+            }
+        };
+        let json = SPIN_SHOT
+            .replace(
+                r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] }"#,
+                extra,
+            )
+            .replace(
+                r#""aerodynamicJump": true,"#,
+                &format!("{model} \"aerodynamicJump\": true,"),
+            );
+        let input: ShotInput = read(&json).unwrap();
+        let bound = api::trajectory(&input, &ranges).unwrap();
+        let core = core_spin_shot_with(
+            core_extra,
+            Model::ModifiedPointMass {
+                yaw_of_repose: variant,
+            },
+        )
+        .trajectory(&core_ranges)
+        .unwrap();
+        for (b, c) in bound.iter().zip(&core) {
+            assert_eq!(b.windage.to_bits(), c.windage.meters().to_bits());
+            assert_eq!(b.height.to_bits(), c.height.meters().to_bits());
+            assert_eq!(
+                b.yaw_of_repose.map(f64::to_bits),
+                c.yaw_of_repose.map(|a| a.radians().to_bits())
+            );
+            assert_eq!(
+                b.yaw_of_repose_vertical.map(f64::to_bits),
+                c.yaw_of_repose_vertical.map(|a| a.radians().to_bits())
+            );
+            assert_eq!(
+                b.yaw_of_repose_horizontal.map(f64::to_bits),
+                c.yaw_of_repose_horizontal.map(|a| a.radians().to_bits())
+            );
+            assert!(b.yaw_of_repose.is_some());
+        }
+    }
+    // The point-mass model can be named explicitly.
+    let json = SPIN_SHOT.replace(
+        r#""aerodynamicJump": true,"#,
+        r#""model": { "kind": "pointMass" }, "aerodynamicJump": true,"#,
+    );
+    let bound = api::trajectory(&read(&json).unwrap(), &ranges).unwrap();
+    assert!(bound.iter().all(|p| p.yaw_of_repose.is_none()));
+    // A missing table is reported by name, an unknown formula rejected.
+    let json = SPIN_SHOT.replace(
+        r#""aerodynamicJump": true,"#,
+        r#""model": { "kind": "modifiedPointMass" }, "aerodynamicJump": true,"#,
+    );
+    let object = ErrorObject::from(&api::trajectory(&read(&json).unwrap(), &ranges).unwrap_err());
+    assert_eq!(object.kind, "MissingProjectileData");
+    assert!(object.data.unwrap().contains("Magnus force"));
+    // The yaw-of-repose limit is passed through.
+    let json = SPIN_SHOT
+        .replace(
+            r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] }"#,
+            extra,
+        )
+        .replace(
+            r#""aerodynamicJump": true,"#,
+            r#""model": { "kind": "classical" }, "aerodynamicJump": true,"#,
+        );
+    assert!(read::<ShotInput>(&json).is_err());
+    let json = SPIN_SHOT
+        .replace(r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] }"#, extra)
+        .replace(
+            r#""aerodynamicJump": true,"#,
+            r#""model": { "kind": "modifiedPointMass" }, "yawOfReposeLimit": 1e-9, "aerodynamicJump": true,"#,
+        );
+    let object = ErrorObject::from(&api::trajectory(&read(&json).unwrap(), &ranges).unwrap_err());
+    assert_eq!(object.kind, "YawOfReposeTooLarge");
+    assert!((object.max.unwrap() - 1e-9).abs() < 1e-20);
+    let json = SPIN_SHOT.replace(
+        r#""aerodynamicJump": true,"#,
+        r#""model": { "kind": "modifiedPointMass", "yawOfRepose": "empirical" }, "aerodynamicJump": true,"#,
+    );
+    assert!(read::<ShotInput>(&json).is_err());
 }

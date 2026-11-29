@@ -12,9 +12,23 @@ use crate::drag::DragModel;
 use crate::error::Error;
 use crate::units::{Angle, Length, Time, Velocity};
 
-/// Miss distance at which zeroing, zero-range and lead iterations stop, in
-/// metres.
+/// Absolute part of the miss distance at which zeroing, zero-range and lead
+/// iterations stop, in metres.
 const MISS_TOLERANCE_M: f64 = 1e-9;
+/// Relative part of the stopping miss distance, per metre of distance: the
+/// iterations stop when the miss is at most
+/// max(1e-9 m, 1e-9 × distance), i.e. about 1e-9 rad seen from the muzzle
+/// (10⁴ times inside 0.01 mrad), which is at or above the resolution of the
+/// default integrator, so convergence is not blocked by integration noise.
+const MISS_TOLERANCE_PER_METER: f64 = 1e-9;
+
+/// Stopping miss distance for an aim point at `distance_m` metres.
+fn miss_tolerance(distance_m: f64) -> f64 {
+    libm::fmax(
+        MISS_TOLERANCE_M,
+        MISS_TOLERANCE_PER_METER * libm::fabs(distance_m),
+    )
+}
 /// Change of bore angle below which the zeroing iteration has converged, in
 /// radians.
 const ANGLE_TOLERANCE_RAD: f64 = 1e-12;
@@ -91,9 +105,10 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     /// integrator. Each Newton step is halved (up to 30 times) until the
     /// miss decreases and the trajectory can be computed, so an overshoot
     /// into angles where the trajectory fails is retried with a shorter
-    /// step. It stops when both miss components are within 1e-9 m and the
-    /// next change of angle is within 1e-12 rad, or, once the miss is within
-    /// 1e-9 m, when no step reduces it further (the integration's own
+    /// step. It stops when both miss components are within
+    /// max(1e-9 m, 1e-9 × distance) (about 1e-9 rad, far inside 0.01 mrad)
+    /// and the next change of angle is within 1e-12 rad, or, once the miss is
+    /// within that bound, when no step reduces it further (the integration's own
     /// resolution has been reached). At most 50 iterations. The miss is
     /// computed with the shot's integrator, so the converged angles carry
     /// only its error; the difference step affects only the rate of
@@ -163,7 +178,7 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
                 -(-j10 * f[0] + j00 * f[1]) / det,
             ];
             let change = libm::fmax(libm::fabs(step[0]), libm::fabs(step[1]));
-            if norm <= MISS_TOLERANCE_M && change <= ANGLE_TOLERANCE_RAD {
+            if norm <= miss_tolerance(r) && change <= ANGLE_TOLERANCE_RAD {
                 return Ok(solution(theta));
             }
             // Backtracking: halve the step until the miss decreases and the
@@ -188,7 +203,7 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             let Some((trial, ft)) = accepted else {
                 // No step reduces the miss: converged if it is within the
                 // tolerance (the integration's own resolution is reached).
-                if norm <= MISS_TOLERANCE_M {
+                if norm <= miss_tolerance(r) {
                     return Ok(solution(theta));
                 }
                 return Err(last_error.unwrap_or(Error::ZeroNotConverged { residual_m: norm }));
@@ -197,7 +212,7 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             f = ft;
             norm = norm_of(&f);
         }
-        if norm <= MISS_TOLERANCE_M {
+        if norm <= miss_tolerance(r) {
             return Ok(solution(theta));
         }
         Err(Error::ZeroNotConverged { residual_m: norm })
@@ -310,7 +325,7 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     /// target plane (range `distance`) with windage v_t t_f, where t_f is its
     /// own time of flight there; the lead angle is θh minus the windage
     /// angle that hits the target at rest (windage zero). Method: secant
-    /// iteration on θh until the miss is within 1e-9 m, at most 50
+    /// iteration on θh until the miss is within max(1e-9 m, 1e-9 × distance), at most 50
     /// iterations, each evaluation a full trajectory. The rifle must not be
     /// canted. Target motion along the line of sight is not modelled.
     ///
@@ -341,9 +356,9 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             Ok((p.windage.meters() - speed * t, t))
         };
         let start = self.windage.radians();
-        let at_rest = secant(start, |th| miss(th, 0.0))?;
+        let at_rest = secant(start, miss_tolerance(r), |th| miss(th, 0.0))?;
         let (moving, t_f) = {
-            let th = secant(at_rest, |th| miss(th, vt))?;
+            let th = secant(at_rest, miss_tolerance(r), |th| miss(th, vt))?;
             (th, miss(th, vt)?.1)
         };
         Ok(Lead {
@@ -386,17 +401,21 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
 }
 
 /// Secant iteration for f(θ) = 0 from θ0 and θ0 + 1e-4 rad, until the miss
-/// is within [`MISS_TOLERANCE_M`].
-fn secant(start: f64, f: impl Fn(f64) -> Result<(f64, f64), Error>) -> Result<f64, Error> {
+/// is within `tolerance` metres.
+fn secant(
+    start: f64,
+    tolerance: f64,
+    f: impl Fn(f64) -> Result<(f64, f64), Error>,
+) -> Result<f64, Error> {
     let (mut a, mut fa) = (start, f(start)?.0);
-    if libm::fabs(fa) <= MISS_TOLERANCE_M {
+    if libm::fabs(fa) <= tolerance {
         return Ok(a);
     }
     let mut b = start + 1e-4;
     let mut fb = f(b)?.0;
     let mut best = libm::fmin(libm::fabs(fa), libm::fabs(fb));
     for _ in 0..MAX_ITERATIONS {
-        if libm::fabs(fb) <= MISS_TOLERANCE_M {
+        if libm::fabs(fb) <= tolerance {
             return Ok(b);
         }
         if !(fb.is_finite() && fa.is_finite()) || fb - fa == 0.0 {

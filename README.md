@@ -1,7 +1,7 @@
 # OpenBallistics
 
 OpenBallistics is an exterior ballistics library for small arms, written in
-Rust and usable from JavaScript and TypeScript through WebAssembly. It computes point-mass trajectories from a drag model, a ballistic
+Rust and usable from JavaScript and TypeScript through WebAssembly. It computes point-mass and modified point-mass trajectories from a drag model, a ballistic
 coefficient and the state of the air, with every equation taken from a cited
 source and every numerical step under error control.
 
@@ -33,6 +33,14 @@ source and every numerical step under error control.
   gyroscopic and dynamic stability factors of the linearized theory. A
   function gives the full linear theory for one state, including the exact
   epicyclic frequencies and damping exponents.
+- Modified point-mass trajectories (`Model::ModifiedPointMass`): the lift,
+  Magnus force and yaw drag due to the yaw of repose act on the path, so
+  spin drift follows from the physics rather than an empirical formula.
+  Three formulas for the yaw of repose (McCoy (9.56), the default, (9.57)
+  and (9.61)); each output point reports the yaw of repose and its
+  vertical and horizontal components. Coefficients may depend on the yaw
+  (yaw drag, the yaw term of the overturning moment, and a Magnus moment
+  table in Mach number and angle of attack).
 - Aerodynamic jump due to the wind across the bore at the muzzle, applied
   to the launch direction when switched on.
 - Lead on a target crossing the line of sight at constant speed.
@@ -226,6 +234,25 @@ S_g = P²/(4M) and the dynamic stability factor S_d = 2T/H of the linearized
 theory of yawing motion (McCoy (10.85), (10.107)). In the point-mass model
 these are outputs: the yaw itself does not act on the path.
 
+### Modified point-mass model
+
+`Shot::with_model(Model::ModifiedPointMass { yaw_of_repose })` selects the
+modified point-mass model of McCoy, Ch. 9, §9.7. The projectile's axis is
+taken to lie at its yaw of repose, the quasi-steady angle at which the
+overturning moment balances the gyroscopic response to the turning of the
+flight path, and the lift, Magnus force and yaw drag at that angle are added
+to the point-mass equations (McCoy (9.59)); the spin rate is integrated as
+above. Spin drift is the windage this produces. The yaw of repose comes from
+McCoy's (9.56) (with the Magnus force and moment, the default), the
+classical (9.57), or Bradley's closed form (9.61), solved together with the
+equations of motion. The model neglects the transient yawing motion, so it
+does not hold where that motion is large (for example near the summit of a
+very high-angle trajectory), it needs a gyroscopically stable
+projectile, and it assumes a small yaw of repose: above a limit (default
+5°, settable with `Shot::with_yaw_of_repose_limit`) it returns an error. It needs `SpinProperties` with spin damping, lift force and
+overturning moment tables, plus the Magnus force coefficient (and, for the
+default formula, the Magnus moment).
+
 The aerodynamic jump due to a crosswind (or vertical wind) at the muzzle is
 McCoy's linear-theory result (12.93), J = −k_x² (C_Lα/C_Mα)(2π/n)(W_z/V₀)
 for a crosswind; when switched on it turns the launch direction. The lag
@@ -293,6 +320,13 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   coefficients (McCoy (10.78)); the stability factors and epicyclic modes
   reproduce McCoy's §10.11 example and Tables 10.2 and 10.3, and the
   aerodynamic jump his crosswind example (Ch. 12).
+- The modified point-mass model reproduces the spin drift of McCoy's
+  Example 9.1 (Ch. 9) for three twist rates to within 0.2 in at 1000 yd,
+  and the size and direction of the yaw of repose he reports. It reduces
+  exactly to the point-mass model when the lift and Magnus force vanish and
+  no yaw-drag table is given,
+  mirrors for a left-hand twist, and its three yaw-of-repose formulas agree
+  where theory says they must.
 - The default integrator tolerance is tested against a much tighter reference
   and shown to keep integration error more than 100 times below the effect of
   a 1 ft/s change in muzzle velocity.
@@ -307,8 +341,10 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   verified independently before any real-world use.
 - Standard drag functions (G1, G7 and others) are not yet included; supply
   your own drag table.
-- Point-mass model only; no spin drift (yaw of repose) yet. Gravity is
-  constant (no variation with latitude or altitude).
+- No six-degree-of-freedom model: the modified point-mass model keeps only
+  the yaw of repose, not the transient yawing motion, and neglects the
+  pitch-damping force and moment. Gravity is constant (no variation with
+  latitude or altitude).
 - Stability factors and the aerodynamic jump come from the linearized
   theory of yawing motion: small yaw and coefficients taken at their
   small-yaw values. The aerodynamic jump needs a gyroscopically stable

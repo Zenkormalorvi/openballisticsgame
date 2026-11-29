@@ -44,6 +44,16 @@ pub struct TrajectoryPointOutput {
     /// Dynamic stability factor, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamic_stability: Option<f64>,
+    /// Yaw of repose (total angle of attack), rad, with the modified
+    /// point-mass model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaw_of_repose: Option<f64>,
+    /// Vertical component of the yaw of repose, rad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaw_of_repose_vertical: Option<f64>,
+    /// Horizontal component of the yaw of repose, rad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaw_of_repose_horizontal: Option<f64>,
 }
 
 impl From<&TrajectoryPoint> for TrajectoryPointOutput {
@@ -62,6 +72,9 @@ impl From<&TrajectoryPoint> for TrajectoryPointOutput {
             spin_rate: p.spin_rate.map(|w| w.radians_per_second()),
             gyroscopic_stability: p.gyroscopic_stability,
             dynamic_stability: p.dynamic_stability,
+            yaw_of_repose: p.yaw_of_repose.map(|a| a.radians()),
+            yaw_of_repose_vertical: p.yaw_of_repose_vertical.map(|a| a.radians()),
+            yaw_of_repose_horizontal: p.yaw_of_repose_horizontal.map(|a| a.radians()),
         }
     }
 }

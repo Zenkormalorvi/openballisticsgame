@@ -19,6 +19,7 @@ import {
   type Interpolation,
   type Shot,
   type SpinProperties,
+  type YawOfRepose,
   VERSION,
   aerodynamicJump,
   airAt,
@@ -155,6 +156,43 @@ const spin: SpinProperties = {
   pitchDamping: { points: [[0, 1.0], [1.2, -3.0], [3, -8.0]] },
   magnusMoment: { points: [[0, -2.0], [3, -0.3]] },
 };
+
+// The further (equally arbitrary) data of the modified point-mass model.
+const modifiedSpin: SpinProperties = {
+  ...spin,
+  magnusForce: { points: [[0, 0.4], [3, 0.2]] },
+  yawDrag: { points: [[0, 2.9], [1.2, 6.5], [3, 4.0]] },
+  overturningMomentYawTerm: { points: [[0, -4.3], [3, -4.4]] },
+  yawDependentMagnusMoment: {
+    rows: [
+      { mach: 0, points: [[0, -2.0], [units.fromDegrees(5), 0.05], [units.fromDegrees(20), 0.05]] },
+      { mach: 1.1, points: [[0, -1.3], [units.fromDegrees(4), 0.05], [units.fromDegrees(20), 0.05]] },
+      { mach: 3, points: [[0, -0.3], [units.fromDegrees(2), 0.1], [units.fromDegrees(20), 0.1]] },
+    ],
+  },
+};
+
+const modifiedShot = (yawOfRepose: YawOfRepose): Shot => ({
+  projectile: {
+    drag: table("monotoneCubic"),
+    mass: units.fromGrains(168),
+    diameter: units.fromInches(0.308),
+    formFactor: 1.05,
+    spin: modifiedSpin,
+  },
+  atmosphere: { kind: "standard" },
+  muzzleVelocity: units.fromFeetPerSecond(2650),
+  wind: {
+    kind: "heightProfile",
+    points: [
+      [-20, { kind: "constant", downrange: -1, crossrange: 2 }],
+      [40, { kind: "constant", downrange: 1, vertical: 0.2, crossrange: 5 }],
+    ],
+  },
+  earthRotation: { latitude: units.fromDegrees(47), azimuth: units.fromDegrees(250) },
+  elevation: units.fromMilliradians(9),
+  model: { kind: "modifiedPointMass", yawOfRepose },
+});
 
 const coefficients: AerodynamicCoefficients = {
   drag: 0.33,
@@ -336,6 +374,12 @@ const scenarios: Record<string, () => unknown> = {
       },
       meters(100, 10),
     ),
+
+  modifiedPointMass: () => ({
+    lieskeReiter: trajectory(modifiedShot("lieskeReiter"), yards(100, 10)),
+    classical: trajectory(modifiedShot("classical"), yards(100, 10)),
+    bradley: trajectory(modifiedShot("bradley"), yards(100, 10)),
+  }),
 
   linearStability: () => ({
     state: linearStability(spin, coefficients, 1.2, 780, 17000),

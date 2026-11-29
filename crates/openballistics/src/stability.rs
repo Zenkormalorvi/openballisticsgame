@@ -52,7 +52,7 @@ use core::f64::consts::PI;
 
 use crate::drag::{Interpolation, interpolate, shape_preserving_slopes};
 use crate::error::Error;
-use crate::units::{AngularVelocity, Density, Length, Mass, MomentOfInertia, Velocity};
+use crate::units::{Angle, AngularVelocity, Density, Length, Mass, MomentOfInertia, Velocity};
 
 /// A tabulated aerodynamic coefficient as a function of Mach number.
 ///
@@ -227,6 +227,265 @@ impl From<CoefficientTable> for CoefficientTableData {
     }
 }
 
+/// An aerodynamic coefficient tabulated against Mach number and the total
+/// angle of attack α_t, such as the Magnus moment coefficient
+/// C_Mpα(M, α_t²) of McCoy Ch. 9, Appendix A.
+///
+/// The table is a set of rows, one per Mach number (finite, non-negative,
+/// strictly increasing, at least two rows). Each row gives the coefficient
+/// at a set of total angles of attack: at least two points, the first at
+/// α_t = 0, strictly increasing, at most 90°, with finite values. Rows may
+/// use different angles.
+///
+/// # Interpolation
+///
+/// Within a row the coefficient is linear in α_t² between the row's
+/// points (the variable in which McCoy tabulates such data); between rows
+/// it is linear in Mach number, each bracketing row being evaluated at the
+/// requested α_t first. The table points are reproduced exactly. Nothing
+/// is extrapolated: a Mach number outside the rows is
+/// [`Error::MachOutOfRange`], and an angle beyond the last point of a row
+/// used is [`Error::YawOutOfRange`].
+///
+/// ```
+/// use openballistics::stability::YawCoefficientTable;
+/// use openballistics::units::Angle;
+///
+/// let deg = Angle::from_degrees;
+/// let table = YawCoefficientTable::new(&[
+///     (0.0, [(deg(0.0), -2.6), (deg(5.0), 0.06)]),
+///     (2.5, [(deg(0.0), -0.33), (deg(2.0), 0.10)]),
+/// ])?;
+/// assert_eq!(table.coefficient(0.0, deg(0.0))?, -2.6);
+/// # Ok::<(), openballistics::Error>(())
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "YawCoefficientTableData", into = "YawCoefficientTableData")
+)]
+pub struct YawCoefficientTable {
+    mach: Vec<f64>,
+    rows: Vec<YawRow>,
+}
+
+/// One Mach row of a [`YawCoefficientTable`]: the angles (rad), their
+/// squares and the coefficient values.
+#[derive(Debug, Clone, PartialEq)]
+struct YawRow {
+    yaw: Vec<f64>,
+    yaw_squared: Vec<f64>,
+    value: Vec<f64>,
+    /// Unused slopes for the shared linear interpolation routine.
+    slope: Vec<f64>,
+}
+
+impl YawRow {
+    fn coefficient(&self, yaw: f64) -> Result<f64, Error> {
+        let squared = yaw * yaw;
+        interpolate(
+            &self.yaw_squared,
+            &self.value,
+            &self.slope,
+            Interpolation::Linear,
+            squared,
+        )
+        .ok_or_else(|| Error::YawOutOfRange {
+            yaw_rad: yaw,
+            max_rad: self.yaw.last().copied().unwrap_or(0.0),
+        })
+    }
+}
+
+impl YawCoefficientTable {
+    /// Creates a table from rows `(mach, [(α_t, coefficient), ...])`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidCoefficientTable`] if the rows fail the
+    /// validation described on the [type](Self); `row` is the index of the
+    /// offending Mach row.
+    pub fn new<R: AsRef<[(Angle, f64)]>>(rows: &[(f64, R)]) -> Result<Self, Error> {
+        if rows.len() < 2 {
+            return Err(Error::InvalidCoefficientTable {
+                reason: "a yaw-dependent coefficient table needs at least two Mach rows",
+                row: 0,
+            });
+        }
+        let mut mach = Vec::with_capacity(rows.len());
+        let mut table_rows = Vec::with_capacity(rows.len());
+        for (row, (m, points)) in rows.iter().enumerate() {
+            let m = *m;
+            if !(m.is_finite() && m >= 0.0) {
+                return Err(Error::InvalidCoefficientTable {
+                    reason: "Mach number must be finite and not negative",
+                    row,
+                });
+            }
+            if let Some(&previous) = mach.last() {
+                if m <= previous {
+                    return Err(Error::InvalidCoefficientTable {
+                        reason: "Mach numbers must be strictly increasing",
+                        row,
+                    });
+                }
+            }
+            let points = points.as_ref();
+            table_rows.push(yaw_row(points, row)?);
+            mach.push(m);
+        }
+        Ok(Self {
+            mach,
+            rows: table_rows,
+        })
+    }
+
+    /// The coefficient (dimensionless) at a Mach number and a total angle
+    /// of attack (its sign does not matter: the table depends on α_t²).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MachOutOfRange`] outside the Mach rows and
+    /// [`Error::YawOutOfRange`] beyond the angles of a row used.
+    pub fn coefficient(&self, mach: f64, yaw: Angle) -> Result<f64, Error> {
+        let (min, max) = self.mach_range();
+        if !(mach.is_finite() && mach >= min && mach <= max) {
+            return Err(Error::MachOutOfRange { mach, min, max });
+        }
+        let yaw = libm::fabs(yaw.radians());
+        let above = self.mach.partition_point(|&m| m <= mach);
+        let i = above
+            .saturating_sub(1)
+            .min(self.mach.len().saturating_sub(2));
+        let out_of_range = Error::MachOutOfRange { mach, min, max };
+        let (m0, m1) = (
+            *self.mach.get(i).ok_or(out_of_range.clone())?,
+            *self.mach.get(i + 1).ok_or(out_of_range.clone())?,
+        );
+        let (r0, r1) = (
+            self.rows.get(i).ok_or(out_of_range.clone())?,
+            self.rows.get(i + 1).ok_or(out_of_range)?,
+        );
+        let t = (mach - m0) / (m1 - m0);
+        // At a row's own Mach number only that row is used, so that its
+        // angle range alone applies there.
+        if mach <= m0 {
+            return r0.coefficient(yaw);
+        }
+        if mach >= m1 {
+            return r1.coefficient(yaw);
+        }
+        Ok((1.0 - t) * r0.coefficient(yaw)? + t * r1.coefficient(yaw)?)
+    }
+
+    /// The closed interval of Mach numbers covered by the rows.
+    #[must_use]
+    pub fn mach_range(&self) -> (f64, f64) {
+        (
+            self.mach.first().copied().unwrap_or(0.0),
+            self.mach.last().copied().unwrap_or(0.0),
+        )
+    }
+
+    /// Iterates over the rows as `(mach, points)`, each point being
+    /// `(α_t, coefficient)`.
+    pub fn rows(&self) -> impl Iterator<Item = (f64, Vec<(Angle, f64)>)> + '_ {
+        self.mach.iter().zip(self.rows.iter()).map(|(&m, row)| {
+            (
+                m,
+                row.yaw
+                    .iter()
+                    .zip(row.value.iter())
+                    .map(|(&a, &c)| (Angle::from_radians(a), c))
+                    .collect(),
+            )
+        })
+    }
+}
+
+fn yaw_row(points: &[(Angle, f64)], row: usize) -> Result<YawRow, Error> {
+    if points.len() < 2 {
+        return Err(Error::InvalidCoefficientTable {
+            reason: "each Mach row needs at least two angle points",
+            row,
+        });
+    }
+    let mut yaw = Vec::with_capacity(points.len());
+    let mut value = Vec::with_capacity(points.len());
+    for (index, &(a, c)) in points.iter().enumerate() {
+        let a = a.radians();
+        if index == 0 && a != 0.0 {
+            return Err(Error::InvalidCoefficientTable {
+                reason: "each Mach row must start at a total angle of attack of zero",
+                row,
+            });
+        }
+        if !(a.is_finite() && (0.0..=PI / 2.0).contains(&a)) {
+            return Err(Error::InvalidCoefficientTable {
+                reason: "angles of attack must be finite, from 0 to 90 degrees",
+                row,
+            });
+        }
+        if !c.is_finite() {
+            return Err(Error::InvalidCoefficientTable {
+                reason: "coefficient must be finite",
+                row,
+            });
+        }
+        if yaw.last().is_some_and(|&previous| a <= previous) {
+            return Err(Error::InvalidCoefficientTable {
+                reason: "angles of attack in a row must be strictly increasing",
+                row,
+            });
+        }
+        yaw.push(a);
+        value.push(c);
+    }
+    let yaw_squared: Vec<f64> = yaw.iter().map(|a| a * a).collect();
+    for pair in yaw_squared.windows(2).zip(value.windows(2)) {
+        if let ([s0, s1], [c0, c1]) = pair {
+            if !(s1 > s0 && ((c1 - c0) / (s1 - s0)).is_finite()) {
+                return Err(Error::InvalidCoefficientTable {
+                    reason: "angle spacing is too small: the slope between points is not finite",
+                    row,
+                });
+            }
+        }
+    }
+    Ok(YawRow {
+        slope: alloc::vec![0.0; yaw.len()],
+        yaw,
+        yaw_squared,
+        value,
+    })
+}
+
+/// Serialized form of a [`YawCoefficientTable`]; validated on
+/// deserialization.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct YawCoefficientTableData {
+    rows: Vec<(f64, Vec<(Angle, f64)>)>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<YawCoefficientTableData> for YawCoefficientTable {
+    type Error = Error;
+    fn try_from(data: YawCoefficientTableData) -> Result<Self, Error> {
+        Self::new(&data.rows)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<YawCoefficientTable> for YawCoefficientTableData {
+    fn from(table: YawCoefficientTable) -> Self {
+        Self {
+            rows: table.rows().collect(),
+        }
+    }
+}
+
 /// The rifling twist: the length of barrel per turn and its direction.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(
@@ -343,7 +602,13 @@ impl From<Twist> for TwistData {
 ///   (with C_D from the drag model);
 /// - [`SpinProperties::coefficients_at`] and so the full linear theory
 ///   from the tables: all four of C_Lα, C_Mα, C_Mq + C_Mα̇ and C_Mpα;
-/// - aerodynamic jump: C_Lα and C_Mα.
+/// - aerodynamic jump: C_Lα and C_Mα;
+/// - the modified point-mass model
+///   ([`Model::ModifiedPointMass`](crate::trajectory::Model::ModifiedPointMass)):
+///   C_lp, C_Lα and C_Mα, plus the Magnus force coefficient C_Npα for the
+///   Lieske–Reiter and Bradley yaw of repose and a Magnus moment table for
+///   the Lieske–Reiter one. Optional yaw dependence: the yaw drag C_Dδ², the
+///   yaw term C_Mα2 of C_Mα and a [`YawCoefficientTable`] for C_Mpα.
 ///
 /// The model is that of a body of revolution without canted fins (the
 /// fin-cant rolling moment of McCoy (10.8) is not part of it).
@@ -364,6 +629,10 @@ pub struct SpinProperties {
     lift_force: Option<CoefficientTable>,
     pitch_damping: Option<CoefficientTable>,
     magnus_moment: Option<CoefficientTable>,
+    magnus_force: Option<CoefficientTable>,
+    yaw_drag: Option<CoefficientTable>,
+    overturning_moment_yaw_term: Option<CoefficientTable>,
+    yaw_dependent_magnus_moment: Option<YawCoefficientTable>,
 }
 
 impl SpinProperties {
@@ -407,6 +676,10 @@ impl SpinProperties {
             lift_force: None,
             pitch_damping: None,
             magnus_moment: None,
+            magnus_force: None,
+            yaw_drag: None,
+            overturning_moment_yaw_term: None,
+            yaw_dependent_magnus_moment: None,
         })
     }
 
@@ -447,6 +720,47 @@ impl SpinProperties {
     #[must_use]
     pub fn with_magnus_moment(mut self, table: CoefficientTable) -> Self {
         self.magnus_moment = Some(table);
+        self
+    }
+
+    /// Sets the Magnus force coefficient C_Npα versus Mach number, McCoy
+    /// (9.8) and (9.59). Used by the modified point-mass model.
+    #[must_use]
+    pub fn with_magnus_force(mut self, table: CoefficientTable) -> Self {
+        self.magnus_force = Some(table);
+        self
+    }
+
+    /// Sets the yaw drag coefficient C_Dδ² versus Mach number: the drag
+    /// coefficient at a total angle of attack α_t is
+    /// C_D = C_D0 + C_Dδ² sin²α_t (McCoy Ch. 9, Appendix A). Used by the
+    /// modified point-mass model; without it the drag does not depend on
+    /// the yaw.
+    #[must_use]
+    pub fn with_yaw_drag(mut self, table: CoefficientTable) -> Self {
+        self.yaw_drag = Some(table);
+        self
+    }
+
+    /// Sets the yaw term C_Mα2 of the overturning moment coefficient versus
+    /// Mach number: C_Mα = C_Mα0 + C_Mα2 sin²α_t at a total angle of attack
+    /// α_t, with C_Mα0 the [overturning moment](Self::with_overturning_moment)
+    /// table (McCoy Ch. 9, Appendix A). Used by the modified point-mass
+    /// model; without it C_Mα does not depend on the yaw.
+    #[must_use]
+    pub fn with_overturning_moment_yaw_term(mut self, table: CoefficientTable) -> Self {
+        self.overturning_moment_yaw_term = Some(table);
+        self
+    }
+
+    /// Sets the Magnus moment coefficient C_Mpα as a function of Mach
+    /// number and total angle of attack (McCoy Ch. 9, Appendix A). When
+    /// given, the modified point-mass model uses it in place of the
+    /// zero-yaw [Magnus moment](Self::with_magnus_moment) table, which the
+    /// linear theory keeps using; the two should agree at zero yaw.
+    #[must_use]
+    pub fn with_yaw_dependent_magnus_moment(mut self, table: YawCoefficientTable) -> Self {
+        self.yaw_dependent_magnus_moment = Some(table);
         self
     }
 
@@ -510,14 +824,45 @@ impl SpinProperties {
         self.magnus_moment.as_ref()
     }
 
+    /// The Magnus force coefficient table, if given.
+    #[must_use]
+    pub fn magnus_force(&self) -> Option<&CoefficientTable> {
+        self.magnus_force.as_ref()
+    }
+
+    /// The yaw drag coefficient table, if given.
+    #[must_use]
+    pub fn yaw_drag(&self) -> Option<&CoefficientTable> {
+        self.yaw_drag.as_ref()
+    }
+
+    /// The yaw term of the overturning moment coefficient, if given.
+    #[must_use]
+    pub fn overturning_moment_yaw_term(&self) -> Option<&CoefficientTable> {
+        self.overturning_moment_yaw_term.as_ref()
+    }
+
+    /// The yaw-dependent Magnus moment coefficient table, if given.
+    #[must_use]
+    pub fn yaw_dependent_magnus_moment(&self) -> Option<&YawCoefficientTable> {
+        self.yaw_dependent_magnus_moment.as_ref()
+    }
+
     /// The coefficients of the linear theory at a Mach number, with the
     /// given drag coefficient.
     ///
     /// # Errors
     ///
+    /// The Magnus force coefficient, which does not enter the linear
+    /// theory, is taken from its table when one is given and is zero
+    /// otherwise.
+    ///
+    /// # Errors
+    ///
     /// Returns [`Error::MissingProjectileData`] unless the lift force,
     /// overturning moment, pitch damping and Magnus moment tables are all
-    /// given, and [`Error::MachOutOfRange`] outside any of them.
+    /// given, and [`Error::MachOutOfRange`] outside any of them (or outside
+    /// the Magnus force table, when given).
     pub fn coefficients_at(
         &self,
         mach: f64,
@@ -536,6 +881,10 @@ impl SpinProperties {
                 .coefficient(mach)?,
             magnus_moment: required(&self.magnus_moment, "a Magnus moment coefficient table")?
                 .coefficient(mach)?,
+            magnus_force: match &self.magnus_force {
+                Some(table) => table.coefficient(mach)?,
+                None => 0.0,
+            },
         })
     }
 
@@ -599,6 +948,14 @@ struct SpinPropertiesData {
     lift_force: Option<CoefficientTable>,
     pitch_damping: Option<CoefficientTable>,
     magnus_moment: Option<CoefficientTable>,
+    #[serde(default)]
+    magnus_force: Option<CoefficientTable>,
+    #[serde(default)]
+    yaw_drag: Option<CoefficientTable>,
+    #[serde(default)]
+    overturning_moment_yaw_term: Option<CoefficientTable>,
+    #[serde(default)]
+    yaw_dependent_magnus_moment: Option<YawCoefficientTable>,
 }
 
 #[cfg(feature = "serde")]
@@ -617,6 +974,10 @@ impl TryFrom<SpinPropertiesData> for SpinProperties {
         s.lift_force = d.lift_force;
         s.pitch_damping = d.pitch_damping;
         s.magnus_moment = d.magnus_moment;
+        s.magnus_force = d.magnus_force;
+        s.yaw_drag = d.yaw_drag;
+        s.overturning_moment_yaw_term = d.overturning_moment_yaw_term;
+        s.yaw_dependent_magnus_moment = d.yaw_dependent_magnus_moment;
         Ok(s)
     }
 }
@@ -635,6 +996,10 @@ impl From<SpinProperties> for SpinPropertiesData {
             lift_force: s.lift_force,
             pitch_damping: s.pitch_damping,
             magnus_moment: s.magnus_moment,
+            magnus_force: s.magnus_force,
+            yaw_drag: s.yaw_drag,
+            overturning_moment_yaw_term: s.overturning_moment_yaw_term,
+            yaw_dependent_magnus_moment: s.yaw_dependent_magnus_moment,
         }
     }
 }
@@ -673,6 +1038,9 @@ pub struct AerodynamicCoefficients {
     pub pitch_damping: f64,
     /// Magnus moment coefficient C_Mpα.
     pub magnus_moment: f64,
+    /// Magnus force coefficient C_Npα. It does not enter the linear theory
+    /// of [`LinearStability`].
+    pub magnus_force: f64,
 }
 
 impl AerodynamicCoefficients {
@@ -708,6 +1076,13 @@ impl AerodynamicCoefficients {
     #[must_use]
     pub fn with_magnus_moment(mut self, value: f64) -> Self {
         self.magnus_moment = value;
+        self
+    }
+
+    /// Sets the Magnus force coefficient C_Npα.
+    #[must_use]
+    pub fn with_magnus_force(mut self, value: f64) -> Self {
+        self.magnus_force = value;
         self
     }
 }

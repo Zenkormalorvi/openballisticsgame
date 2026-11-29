@@ -12,8 +12,8 @@
 //! only as test inputs.
 
 use openballistics::drag::{DragTable, Interpolation};
-use openballistics::stability::{CoefficientTable, SpinProperties, Twist};
-use openballistics::units::{Length, Mass, MomentOfInertia};
+use openballistics::stability::{CoefficientTable, SpinProperties, Twist, YawCoefficientTable};
+use openballistics::units::{Angle, Length, Mass, MomentOfInertia};
 
 /// Zero-yaw drag coefficient C_D0 (Appendix A).
 pub const DRAG: [(f64, f64); 15] = [
@@ -116,6 +116,73 @@ pub const MAGNUS_MOMENT: [(f64, f64); 6] = [
     (1.7, -0.33),
     (2.5, -0.33),
 ];
+
+/// Yaw drag coefficient C_Dδ² (Appendix A): C_D = C_D0 + C_Dδ² sin²α_t.
+pub const YAW_DRAG: [(f64, f64); 12] = [
+    (0.0, 2.9),
+    (0.95, 2.9),
+    (1.0, 3.0),
+    (1.05, 3.1),
+    (1.1, 3.6),
+    (1.2, 6.5),
+    (1.4, 7.6),
+    (1.6, 7.3),
+    (1.8, 6.8),
+    (2.0, 6.1),
+    (2.2, 5.4),
+    (2.5, 4.4),
+];
+
+/// Yaw term C_Mα2 of the overturning moment coefficient (Appendix A):
+/// C_Mα = C_Mα0 + C_Mα2 sin²α_t.
+pub const OVERTURNING_MOMENT_YAW_TERM: [(f64, f64); 5] = [
+    (0.0, -4.3),
+    (0.95, -4.3),
+    (1.0, -4.35),
+    (1.05, -4.4),
+    (2.5, -4.4),
+];
+
+/// Magnus moment coefficient C_Mpα versus Mach number and α_t² in
+/// degrees² (Appendix A): rows `(mach, [(α_t², C_Mpα); 3])`.
+pub const MAGNUS_MOMENT_YAW: [(f64, [(f64, f64); 3]); 6] = [
+    (0.0, [(0.0, -2.6), (29.2, 0.06), (400.0, 0.06)]),
+    (0.90, [(0.0, -2.6), (29.2, 0.06), (400.0, 0.06)]),
+    (1.1, [(0.0, -1.35), (18.4, 0.05), (400.0, 0.05)]),
+    (1.4, [(0.0, -0.51), (9.9, 0.24), (400.0, 0.24)]),
+    (1.7, [(0.0, -0.33), (5.6, 0.10), (400.0, 0.10)]),
+    (2.5, [(0.0, -0.33), (5.6, 0.10), (400.0, 0.10)]),
+];
+
+/// The Appendix A Magnus moment as a yaw-dependent table (angles from the
+/// tabulated α_t² in degrees²).
+pub fn magnus_moment_yaw_table() -> YawCoefficientTable {
+    let rows: Vec<(f64, Vec<(Angle, f64)>)> = MAGNUS_MOMENT_YAW
+        .iter()
+        .map(|(mach, points)| {
+            (
+                *mach,
+                points
+                    .iter()
+                    .map(|&(a2, c)| (Angle::from_degrees(a2.sqrt()), c))
+                    .collect(),
+            )
+        })
+        .collect();
+    YawCoefficientTable::new(&rows).unwrap()
+}
+
+/// The bullet for the modified point-mass model: every Appendix A table,
+/// including the yaw dependence of C_D, C_Mα and C_Mpα. The book tabulates
+/// no Magnus force coefficient C_Npα for this bullet, so it is set to zero
+/// here.
+pub fn modified_point_mass_properties(mass: Mass, twist: Twist) -> SpinProperties {
+    spin_properties(mass, twist)
+        .with_yaw_drag(table(&YAW_DRAG))
+        .with_overturning_moment_yaw_term(table(&OVERTURNING_MOMENT_YAW_TERM))
+        .with_yaw_dependent_magnus_moment(magnus_moment_yaw_table())
+        .with_magnus_force(table(&[(0.0, 0.0), (2.5, 0.0)]))
+}
 
 /// Reference diameter, 0.308 in (Table 9.2).
 pub fn diameter() -> Length {

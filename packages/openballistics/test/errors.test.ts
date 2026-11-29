@@ -12,6 +12,7 @@ import {
   type DragModel,
   type ErrorDetails,
   InvalidInputError,
+  type Model,
   OpenBallisticsError,
   OutOfRangeError,
   type Shot,
@@ -257,5 +258,75 @@ describe("spin and stability", () => {
       "InvalidParameter",
     );
     expect(details.parameter).toBe("overturning moment coefficient");
+  });
+});
+
+describe("modified point-mass model", () => {
+  const spin: SpinProperties = {
+    mass: 0.0109,
+    diameter: 0.0078232,
+    axialMomentOfInertia: 7.2e-8,
+    transverseMomentOfInertia: 5.4e-7,
+    twist: { length: 0.3048, direction: "right" },
+    spinDamping: { points: [[0, -0.015], [3, -0.007]] },
+    liftForce: { points: [[0, 1.7], [3, 2.8]] },
+    overturningMoment: { points: [[0, 3.0], [3, 2.6]] },
+    magnusMoment: { points: [[0, -2.6], [3, -0.3]] },
+  };
+  const modified: Shot = {
+    projectile: { drag: { kind: "table", points: [[0, 0.2], [3, 0.3]] }, mass: 0.0109, diameter: 0.0078232, formFactor: 1, spin },
+    atmosphere: { kind: "standard" },
+    muzzleVelocity: 800,
+    model: { kind: "modifiedPointMass" },
+  };
+
+  it("reports a missing Magnus force table", () => {
+    const details = expectKind(thrownBy(() => trajectory(modified, [100])), InvalidInputError, "MissingProjectileData");
+    expect(details.data).toContain("Magnus force");
+  });
+
+  it("computes spin drift to the right for a right-hand twist", () => {
+    const [point] = trajectory({ ...modified, model: { kind: "modifiedPointMass", yawOfRepose: "classical" } }, [500]);
+    expect(point?.windage).toBeGreaterThan(0);
+    expect(point?.yawOfRepose).toBeGreaterThan(0);
+    expect(point?.yawOfReposeHorizontal).toBeGreaterThan(0);
+  });
+
+  it("reports a yaw beyond a yaw-dependent table", () => {
+    const narrow: SpinProperties = {
+      ...spin,
+      magnusForce: { points: [[0, 0], [3, 0]] },
+      yawDependentMagnusMoment: {
+        rows: [
+          { mach: 0, points: [[0, -2.6], [1e-7, -2.6]] },
+          { mach: 3, points: [[0, -0.3], [1e-7, -0.3]] },
+        ],
+      },
+    };
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...modified, projectile: { ...modified.projectile, spin: narrow } }, [100])),
+      OutOfRangeError,
+      "YawOutOfRange",
+    );
+    expect(details.max).toBe(1e-7);
+    expect(details.yaw).toBeGreaterThan(1e-7);
+  });
+
+  it("reports a yaw of repose above the limit", () => {
+    const withForce: SpinProperties = { ...spin, magnusForce: { points: [[0, 0], [3, 0]] } };
+    const details = expectKind(
+      thrownBy(() =>
+        trajectory({ ...modified, projectile: { ...modified.projectile, spin: withForce }, yawOfReposeLimit: 1e-9 }, [100]),
+      ),
+      OutOfRangeError,
+      "YawOfReposeTooLarge",
+    );
+    expect(details.max).toBeCloseTo(1e-9, 20);
+    expect(details.yaw).toBeGreaterThan(1e-9);
+  });
+
+  it("rejects an unknown yaw-of-repose formula", () => {
+    const model = { kind: "modifiedPointMass", yawOfRepose: "empirical" } as unknown as Model;
+    expectKind(thrownBy(() => trajectory({ ...modified, model }, [100])), InvalidInputError, "InvalidInput");
   });
 });

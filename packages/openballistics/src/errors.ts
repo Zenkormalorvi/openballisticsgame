@@ -14,8 +14,14 @@
  *   table failed validation.
  * - `MissingProjectileData`: a calculation needs projectile data (such as
  *   a coefficient table) that were not given.
- * - `GyroscopicallyUnstable`: the linear theory does not apply because
- *   the projectile is gyroscopically unstable.
+ * - `GyroscopicallyUnstable`: the linear theory (or the yaw of repose)
+ *   does not apply because the projectile is gyroscopically unstable.
+ * - `YawOutOfRange`: a yaw-dependent coefficient table was evaluated beyond
+ *   its angles (`yaw`, `max` in rad).
+ * - `YawOfReposeTooLarge`: the yaw of repose exceeds the shot's
+ *   `yawOfReposeLimit` (`yaw`, `max` in rad).
+ * - `YawOfReposeNotConverged`: the yaw of repose of the modified point-mass
+ *   model did not converge (`relativeChange`: the last relative change).
  * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
  *   `TemperatureOutOfRange`: a model was evaluated outside its range.
  * - `NotMovingDownrange`: the projectile stopped moving along the line of
@@ -69,6 +75,9 @@ export type ErrorDetails =
   | { readonly kind: "InvalidCoefficientTable"; readonly reason: string; readonly row: number }
   | { readonly kind: "MissingProjectileData"; readonly data: string }
   | { readonly kind: "GyroscopicallyUnstable"; readonly stabilityFactor: number }
+  | { readonly kind: "YawOutOfRange"; readonly yaw: number; readonly min: number; readonly max: number }
+  | { readonly kind: "YawOfReposeNotConverged"; readonly relativeChange: number }
+  | { readonly kind: "YawOfReposeTooLarge"; readonly yaw: number; readonly max: number }
   | { readonly kind: "Other" };
 
 /** The kind of an error: a stable name. */
@@ -103,14 +112,14 @@ export class InvalidInputError extends OpenBallisticsError {}
 /**
  * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
  * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`,
- * `GyroscopicallyUnstable`).
+ * `YawOutOfRange`, `YawOfReposeTooLarge`, `GyroscopicallyUnstable`).
  */
 export class OutOfRangeError extends OpenBallisticsError {}
 
 /**
  * A numerical method did not complete or converge (kinds
  * `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`,
- * `ZeroNotConverged`, `LeadNotConverged`).
+ * `ZeroNotConverged`, `LeadNotConverged`, `YawOfReposeNotConverged`).
  */
 export class ConvergenceError extends OpenBallisticsError {}
 
@@ -140,6 +149,9 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   InvalidCoefficientTable: InvalidInputError,
   MissingProjectileData: InvalidInputError,
   GyroscopicallyUnstable: OutOfRangeError,
+  YawOutOfRange: OutOfRangeError,
+  YawOfReposeNotConverged: ConvergenceError,
+  YawOfReposeTooLarge: OutOfRangeError,
   Other: OpenBallisticsError,
 };
 

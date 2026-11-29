@@ -50,9 +50,62 @@
 //! starts from p₀ = 2π V₀/(length per turn) (McCoy (12.97)). Each output
 //! point then reports the gyroscopic and dynamic stability factors of the
 //! linear theory (see [`crate::stability`]) when the needed coefficient
-//! tables are given. In this point-mass model spin and stability are
-//! outputs: they do not act on the path (the yaw of repose and spin drift
-//! belong to the modified point-mass model).
+//! tables are given. In the point-mass model spin and stability are
+//! outputs: they do not act on the path.
+//!
+//! # Modified point-mass model
+//!
+//! With [`Shot::with_model`] and [`Model::ModifiedPointMass`] the path is
+//! that of the modified point-mass model of McCoy Ch. 9, §9.7 (originally
+//! Lieske and Reiter, BRL Report No. 1314). The projectile's axis is taken
+//! to lie at its yaw of repose α⃗_R, the quasi-steady angle at which the
+//! overturning moment balances the gyroscopic response to the turning of
+//! the air-relative velocity, and the acceleration is McCoy (9.59):
+//!
+//! dV⃗/dt = −(ρ S C_D / 2m) v v⃗ + (ρ S C_Lα / 2m) v² α⃗_R
+//!         + (ρ S d C_Npα / 2m) p (v⃗ × α⃗_R) + g⃗ + Λ⃗,
+//!
+//! with v⃗ = V⃗ − W⃗, v = |v⃗|, S = π d²/4 and the spin rate p integrated as
+//! above (McCoy (9.60), no canted fins). The zero-yaw drag is that of the
+//! point-mass model, Ĉ = ρ π C_D,ref/(8 C); the yaw drag
+//! (ρ S C_Dδ² sin²α_t / 2m) v v⃗ and the lift and Magnus force use the mass
+//! m and diameter d of the [`SpinProperties`]. Coefficients are evaluated
+//! at the local Mach number and, where yaw-dependent tables are given, at
+//! α_t = asin |α⃗_R|. Spin drift is the deflection these forces cause; no
+//! separate drift term is added. The yaw of repose is computed by one of
+//! the formulas of [`YawOfRepose`] (default McCoy (9.56), with the Magnus
+//! force and moment) and reported in each [`TrajectoryPoint`].
+//!
+//! The model is defined by these approximations (McCoy §9.7): the
+//! transient epicyclic yawing motion is neglected and only the
+//! quasi-steady yaw of repose is kept; dα⃗_R/dt is neglected; the
+//! pitch-damping force and moment are neglected; in the moment balance
+//! cos α_t is taken as 1 and the terms in d²i/dt² (the curvature of the
+//! path's rate of turn) are dropped. It does not hold where the transient
+//! motion is large, notably near the summit of a very high-angle
+//! trajectory (McCoy p. 212), and it needs a gyroscopically stable
+//! projectile: a state with S_g ≤ 1 is an error
+//! ([`Error::GyroscopicallyUnstable`]). Unlike McCoy's derivation, the
+//! Coriolis acceleration and the rate of change of the wind seen by the
+//! projectile are kept in the moment balance (see [`YawOfRepose`]).
+//! The model assumes a small yaw of repose; above the shot's limit
+//! ([`Shot::with_yaw_of_repose_limit`], default 5°) the result is
+//! [`Error::YawOfReposeTooLarge`].
+//!
+//! The yaw of repose depends on the rate of change of the wind seen by the
+//! projectile. With [`HeightProfileWind`] that rate jumps where the profile
+//! has a knot (the wind is continuous there but its slope is not), so the
+//! yaw of repose and the forces it causes jump too; the integrator does not
+//! land on those heights, and its error control handles the jump as it
+//! handles any other kink. With [`RangeSegmentedWind`] the wind itself jumps
+//! at a segment boundary: its rate of change there is impulsive, and that
+//! impulse is not represented (the yaw of repose on each side uses that
+//! side's wind, whose rate is zero), so the brief yawing the jump would
+//! cause in flight is neglected.
+//!
+//! The data the model needs are listed under [`Model::ModifiedPointMass`]
+//! and [`YawOfRepose`]; a missing table is
+//! [`Error::MissingProjectileData`], checked before integration.
 //!
 //! # Aerodynamic jump
 //!
@@ -125,10 +178,12 @@ use crate::units::{
 };
 
 mod aim;
+mod modified;
 mod muzzle_velocity;
 mod wind;
 
 pub use aim::{Lead, ZeroOffset, ZeroSolution};
+pub use modified::{Model, YawOfRepose};
 pub use muzzle_velocity::MuzzleVelocity;
 pub use wind::{HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate};
 
@@ -385,7 +440,8 @@ impl<D: DragModel> Projectile<D> {
 
     /// Sets the spin properties: inertia, twist and aerodynamic
     /// coefficients, for the spin rate and stability factors reported along
-    /// the path and for the aerodynamic jump.
+    /// the path, for the aerodynamic jump and for the modified point-mass
+    /// model ([`Model::ModifiedPointMass`]).
     ///
     /// The drag coefficient of the projectile itself, needed for the
     /// dynamic stability factor, is C_D = C_D,ref(M) m/(C d²), with m and d
@@ -481,7 +537,10 @@ pub enum Integrator {
     /// of the step. A trial step that evaluates the drag model, atmosphere
     /// or wind outside its valid range at one of its stages is rejected and
     /// retried with a fifth of its length; the error is reported only if the
-    /// step reaches the minimum length. The tolerances are given by
+    /// step reaches the minimum length. (A yaw-dependent coefficient table
+    /// evaluated beyond its angles, or a yaw of repose above the shot's
+    /// limit, counts as outside a valid range too.) The
+    /// tolerances are given by
     /// [`AdaptiveTolerances`].
     AdaptiveRungeKutta4(AdaptiveTolerances),
     /// Classical fourth-order Runge–Kutta with a fixed time step and no
@@ -664,6 +723,27 @@ pub struct TrajectoryPoint {
     /// or does not cover this Mach number (it is not extrapolated), the
     /// damping term H is zero, or the air density is zero.
     pub dynamic_stability: Option<f64>,
+    /// The yaw of repose of the modified point-mass model: the total angle
+    /// of attack α_t = asin |α⃗_R| between the projectile's axis and the
+    /// velocity relative to the air (McCoy (9.42)).
+    ///
+    /// `None` with the point-mass model, and where there is no yaw of
+    /// repose (zero air density or airspeed).
+    pub yaw_of_repose: Option<Angle>,
+    /// The vertical component of the yaw of repose (McCoy's pitch of
+    /// repose, positive with the nose above the air-relative velocity): the
+    /// angle whose sine is the component of α⃗_R along j = k × i, where
+    /// i = v⃗/|v⃗| is along the velocity relative to the air and
+    /// k = (i × up)/|i × up| is horizontal and to the right.
+    ///
+    /// `None` when [`yaw_of_repose`](Self::yaw_of_repose) is, or when the
+    /// air-relative velocity is vertical (k is then undefined).
+    pub yaw_of_repose_vertical: Option<Angle>,
+    /// The horizontal component of the yaw of repose (positive with the
+    /// nose to the right of the air-relative velocity): the angle whose
+    /// sine is the component of α⃗_R along k (see
+    /// [`yaw_of_repose_vertical`](Self::yaw_of_repose_vertical)).
+    pub yaw_of_repose_horizontal: Option<Angle>,
 }
 
 /// A shot: a projectile fired at a muzzle velocity, with a given sight and
@@ -695,6 +775,8 @@ pub struct Shot<D, A, W = Wind> {
     max_steps: u64,
     earth_rotation: Option<EarthRotation>,
     aerodynamic_jump: bool,
+    model: Model,
+    yaw_of_repose_limit: Angle,
 }
 
 impl<D: DragModel, A: Atmosphere> Shot<D, A, Wind> {
@@ -720,6 +802,8 @@ impl<D: DragModel, A: Atmosphere> Shot<D, A, Wind> {
             max_steps: 10_000_000,
             earth_rotation: None,
             aerodynamic_jump: false,
+            model: Model::PointMass,
+            yaw_of_repose_limit: Angle::from_degrees(5.0),
         }
     }
 }
@@ -814,6 +898,8 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
             max_steps: self.max_steps,
             earth_rotation: self.earth_rotation,
             aerodynamic_jump: self.aerodynamic_jump,
+            model: self.model,
+            yaw_of_repose_limit: self.yaw_of_repose_limit,
         }
     }
 
@@ -858,6 +944,44 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     pub fn with_aerodynamic_jump(mut self, enabled: bool) -> Self {
         self.aerodynamic_jump = enabled;
         self
+    }
+
+    /// Sets the trajectory model (default [`Model::PointMass`]). The
+    /// modified point-mass model needs [`SpinProperties`] with the tables
+    /// named by [`Model::ModifiedPointMass`]; see the
+    /// [module documentation](self).
+    #[must_use]
+    pub fn with_model(mut self, model: Model) -> Self {
+        self.model = model;
+        self
+    }
+
+    /// The trajectory model.
+    pub fn model(&self) -> Model {
+        self.model
+    }
+
+    /// Sets the largest yaw of repose the modified point-mass model accepts
+    /// (default 5°; valid range strictly between 0 and 90°). A larger yaw of
+    /// repose anywhere along the path is
+    /// [`Error::YawOfReposeTooLarge`].
+    ///
+    /// The model takes cos α_t as 1 in the moment balance and uses lift and
+    /// Magnus forces linear in the yaw. At the default 5° the first is in
+    /// error by 1 − cos 5° ≈ 0.4 %, and for typical bullets the
+    /// coefficients start to depart from their small-yaw values there (the
+    /// Magnus moment of McCoy's Appendix A changes markedly between 0 and
+    /// 5°). A larger limit, as for the high-angle shell examples of McCoy
+    /// §9.8, accepts those errors.
+    #[must_use]
+    pub fn with_yaw_of_repose_limit(mut self, limit: Angle) -> Self {
+        self.yaw_of_repose_limit = limit;
+        self
+    }
+
+    /// The largest yaw of repose accepted by the modified point-mass model.
+    pub fn yaw_of_repose_limit(&self) -> Angle {
+        self.yaw_of_repose_limit
     }
 
     /// The rotation of the earth, if set.
@@ -971,6 +1095,17 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
                     parameter: name,
                     value: v,
                     expected: "a finite value",
+                });
+            }
+        }
+        if let Model::ModifiedPointMass { yaw_of_repose } = self.model {
+            modified::check_data(self.projectile.spin.as_ref(), yaw_of_repose)?;
+            let limit = self.yaw_of_repose_limit.radians();
+            if !(limit.is_finite() && limit > 0.0 && limit < PI / 2.0) {
+                return Err(Error::InvalidParameter {
+                    parameter: "yaw of repose limit",
+                    value: limit,
+                    expected: "an angle strictly between 0 and 90°, in radians",
                 });
             }
         }
@@ -1143,7 +1278,44 @@ fn is_domain_error(e: &Error) -> bool {
         Error::MachOutOfRange { .. }
             | Error::AltitudeOutOfRange { .. }
             | Error::WindHeightOutOfRange { .. }
+            | Error::YawOutOfRange { .. }
+            | Error::YawOfReposeTooLarge { .. }
     )
+}
+
+/// The magnitude asin |α⃗_R| of the yaw of repose and the angles whose
+/// sines are its components along j and k of the trajectory frame (see
+/// [`TrajectoryPoint::yaw_of_repose_vertical`]).
+#[allow(clippy::type_complexity)]
+fn repose_angles(
+    yaw: &[f64; 3],
+    air_velocity: &[f64; 3],
+) -> (Option<Angle>, Option<Angle>, Option<Angle>) {
+    let size = libm::sqrt(dot(yaw, yaw));
+    let magnitude = Some(Angle::from_radians(libm::asin(libm::fmin(size, 1.0))));
+    let v = libm::sqrt(dot(air_velocity, air_velocity));
+    let i = [
+        air_velocity[0] / v,
+        air_velocity[1] / v,
+        air_velocity[2] / v,
+    ];
+    // k = (i × ŷ)/|i × ŷ| = (−i_z, 0, i_x)/√(i_x² + i_z²); j = k × i.
+    let horizontal = libm::hypot(i[0], i[2]);
+    if horizontal == 0.0 || !horizontal.is_finite() {
+        return (magnitude, None, None);
+    }
+    let k = [-i[2] / horizontal, 0.0, i[0] / horizontal];
+    let j = [
+        k[1] * i[2] - k[2] * i[1],
+        k[2] * i[0] - k[0] * i[2],
+        k[0] * i[1] - k[1] * i[0],
+    ];
+    let component = |e: &[f64; 3]| {
+        Some(Angle::from_radians(libm::asin(
+            dot(yaw, e).clamp(-1.0, 1.0),
+        )))
+    };
+    (magnitude, component(&j), component(&k))
 }
 
 /// The largest `f64` below `x` (x finite).
@@ -1173,6 +1345,9 @@ struct Solver<'s, D, A, W> {
     /// The spin properties, when the spin rate is integrated (a spin
     /// damping table is given).
     spin: Option<&'s SpinProperties>,
+    /// The spin properties and the yaw-of-repose variant, with the
+    /// modified point-mass model.
+    modified: Option<(&'s SpinProperties, YawOfRepose)>,
     steps: u64,
 }
 
@@ -1253,6 +1428,14 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 .spin
                 .as_ref()
                 .filter(|p| p.spin_damping().is_some()),
+            modified: match shot.model {
+                Model::PointMass => None,
+                Model::ModifiedPointMass { yaw_of_repose } => shot
+                    .projectile
+                    .spin
+                    .as_ref()
+                    .map(|spin| (spin, yaw_of_repose)),
+            },
             steps: 0,
         }
     }
@@ -1334,7 +1517,58 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 s.spin,
             )?;
         }
+        if let Some(repose) = self.repose(s, regime, &air, [ux, uy, uz], mach)? {
+            // McCoy (9.59): the lift, Magnus force and yaw drag due to the
+            // yaw of repose, added to the point-mass terms.
+            rate.vx += repose.acceleration[0];
+            rate.vy += repose.acceleration[1];
+            rate.vz += repose.acceleration[2];
+        }
         Ok(rate)
+    }
+
+    /// The yaw of repose at a state, with the modified point-mass model
+    /// (see [`modified`]); `None` with the point-mass model or where it
+    /// does not exist.
+    fn repose(
+        &self,
+        s: &State,
+        regime: &Regime,
+        air: &Air,
+        air_velocity: [f64; 3],
+        mach: f64,
+    ) -> Result<Option<modified::Repose>, Error> {
+        let Some((spin, variant)) = self.modified else {
+            return Ok(None);
+        };
+        // G⃗ = g⃗ + Λ⃗ − dW⃗/dt: the non-aerodynamic part of dv⃗/dt.
+        let mut forcing = [0.0, -self.shot.gravity.meters_per_second_squared(), 0.0];
+        if let Some([ox, oy, oz]) = self.rotation {
+            forcing[0] += -2.0 * (oy * s.vz - oz * s.vy);
+            forcing[1] += -2.0 * (oz * s.vx - ox * s.vz);
+            forcing[2] += -2.0 * (ox * s.vy - oy * s.vx);
+        }
+        let w = self.shot.wind.wind_rate(
+            Self::wind_range(s, regime),
+            Length::from_meters(s.y),
+            Velocity::from_meters_per_second(s.vx),
+            Velocity::from_meters_per_second(s.vy),
+        )?;
+        forcing[0] -= w.downrange.meters_per_second_squared();
+        forcing[1] -= w.vertical.meters_per_second_squared();
+        forcing[2] -= w.crossrange.meters_per_second_squared();
+        modified::yaw_of_repose(
+            spin,
+            variant,
+            &modified::ReposeInputs {
+                density: air.density.kilograms_per_cubic_meter(),
+                mach,
+                air_velocity,
+                spin: s.spin,
+                forcing,
+                limit: self.shot.yaw_of_repose_limit.radians(),
+            },
+        )
     }
 
     /// One classical RK4 step, McCoy (9.35).
@@ -1374,6 +1608,15 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         let mach = airspeed / air.speed_of_sound.meters_per_second();
         let (spin_rate, gyroscopic_stability, dynamic_stability) =
             self.stability_at(s, &air, airspeed, mach, regime)?;
+        let air_velocity = {
+            let (ux, uy, uz) = self.relative_velocity(s, regime)?;
+            [ux, uy, uz]
+        };
+        let (yaw_of_repose, yaw_of_repose_vertical, yaw_of_repose_horizontal) =
+            match self.repose(s, regime, &air, air_velocity, mach)? {
+                Some(repose) => repose_angles(&repose.yaw, &air_velocity),
+                None => (None, None, None),
+            };
         Ok(TrajectoryPoint {
             range: Length::from_meters(range),
             horizontal_range: Length::from_meters(s.x),
@@ -1388,6 +1631,9 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             spin_rate,
             gyroscopic_stability,
             dynamic_stability,
+            yaw_of_repose,
+            yaw_of_repose_vertical,
+            yaw_of_repose_horizontal,
         })
     }
 

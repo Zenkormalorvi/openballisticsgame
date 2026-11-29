@@ -136,10 +136,37 @@ pub enum Error {
     },
     /// The projectile is gyroscopically unstable (gyroscopic stability
     /// factor at most 1 with a destabilizing overturning moment), so a
-    /// result of the linearized theory of yawing motion does not exist.
+    /// result of the linearized theory of yawing motion, or the yaw of
+    /// repose of the modified point-mass model, does not exist.
     GyroscopicallyUnstable {
         /// The gyroscopic stability factor S_g.
         stability_factor: f64,
+    },
+    /// A yaw-dependent coefficient table was evaluated at a total angle of
+    /// attack beyond the angles it covers.
+    YawOutOfRange {
+        /// The requested total angle of attack, in radians.
+        yaw_rad: f64,
+        /// The largest angle covered by the table row used, in radians.
+        max_rad: f64,
+    },
+    /// The self-consistent solution for the yaw of repose of the modified
+    /// point-mass model did not converge. This happens where the model's
+    /// assumptions fail (for example near the summit of a very high-angle
+    /// trajectory).
+    YawOfReposeNotConverged {
+        /// The last relative change of the yaw of repose between
+        /// iterations.
+        relative_change: f64,
+    },
+    /// The yaw of repose of the modified point-mass model exceeds the
+    /// shot's limit, beyond which the model's small-yaw assumptions do not
+    /// hold.
+    YawOfReposeTooLarge {
+        /// The yaw of repose, in radians.
+        yaw_rad: f64,
+        /// The limit, in radians.
+        limit_rad: f64,
     },
 }
 
@@ -222,7 +249,19 @@ impl fmt::Display for Error {
             ),
             Self::GyroscopicallyUnstable { stability_factor } => write!(
                 f,
-                "the projectile is gyroscopically unstable (stability factor {stability_factor}, must exceed 1); the linearized theory does not apply"
+                "the projectile is gyroscopically unstable (stability factor {stability_factor}, must exceed 1); the linearized theory and the yaw of repose do not apply"
+            ),
+            Self::YawOutOfRange { yaw_rad, max_rad } => write!(
+                f,
+                "total angle of attack {yaw_rad} rad is outside the coefficient table's range [0 rad, {max_rad} rad]"
+            ),
+            Self::YawOfReposeNotConverged { relative_change } => write!(
+                f,
+                "the yaw of repose did not converge (last relative change {relative_change}); the modified point-mass model does not apply here"
+            ),
+            Self::YawOfReposeTooLarge { yaw_rad, limit_rad } => write!(
+                f,
+                "the yaw of repose {yaw_rad} rad exceeds the limit {limit_rad} rad of the modified point-mass model's small-yaw assumptions"
             ),
         }
     }

@@ -77,6 +77,24 @@ export interface CoefficientTable {
   readonly interpolation?: Interpolation;
 }
 
+/**
+ * A coefficient tabulated against Mach number and total angle of attack
+ * α_t, such as the Magnus moment coefficient C_Mpα(M, α_t²) of McCoy Ch. 9,
+ * Appendix A. One row per Mach number (finite, non-negative, strictly
+ * increasing, at least two rows); each row has `[α_t (rad), coefficient]`
+ * points, at least two, the first at α_t = 0, strictly increasing and at
+ * most π/2. Linear in α_t² within a row and linear in Mach between rows;
+ * never extrapolated (an {@link OutOfRangeError}).
+ */
+export interface YawCoefficientTable {
+  readonly rows: readonly {
+    /** Mach number. */
+    readonly mach: number;
+    /** `[totalAngleOfAttack (rad), coefficient]` points. */
+    readonly points: readonly Pair[];
+  }[];
+}
+
 /** A rifling twist: barrel length per turn and direction. */
 export interface Twist {
   /** Length of barrel per turn, m. */
@@ -96,7 +114,11 @@ export interface Twist {
  * Each calculation needs some of the tables: spin decay `spinDamping`;
  * gyroscopic stability also `overturningMoment`; dynamic stability
  * `liftForce`, `pitchDamping` and `magnusMoment`; aerodynamic jump
- * `liftForce` and `overturningMoment`.
+ * `liftForce` and `overturningMoment`; the modified point-mass model
+ * (see {@link Model}) `spinDamping`, `liftForce` and `overturningMoment`,
+ * plus `magnusForce` for the `lieskeReiter` and `bradley` yaw of repose and
+ * `magnusMoment` (or `yawDependentMagnusMoment`) for `lieskeReiter`. The
+ * yaw dependence of drag, overturning moment and Magnus moment is optional.
  *
  * Tables should span the flight's Mach numbers and are never
  * extrapolated. `spinDamping` enters the integrated state, so a flight
@@ -123,8 +145,25 @@ export interface SpinProperties {
   readonly liftForce?: CoefficientTable;
   /** Pitch damping moment coefficient sum C_Mq + C_Mα̇. */
   readonly pitchDamping?: CoefficientTable;
-  /** Magnus moment coefficient C_Mpα. */
+  /** Magnus moment coefficient C_Mpα (zero-yaw). */
   readonly magnusMoment?: CoefficientTable;
+  /** Magnus force coefficient C_Npα (modified point-mass model). */
+  readonly magnusForce?: CoefficientTable;
+  /**
+   * Yaw drag coefficient C_Dδ²: the drag coefficient at a total angle of
+   * attack α_t is C_D0 + C_Dδ² sin²α_t (modified point-mass model).
+   */
+  readonly yawDrag?: CoefficientTable;
+  /**
+   * Yaw term C_Mα2 of the overturning moment: C_Mα = C_Mα0 + C_Mα2 sin²α_t
+   * (modified point-mass model).
+   */
+  readonly overturningMomentYawTerm?: CoefficientTable;
+  /**
+   * Magnus moment coefficient versus Mach number and total angle of attack;
+   * used by the modified point-mass model in place of `magnusMoment`.
+   */
+  readonly yawDependentMagnusMoment?: YawCoefficientTable;
 }
 
 /**
@@ -300,6 +339,38 @@ export type Integrator =
     };
 
 /**
+ * The formula for the yaw of repose of the modified point-mass model
+ * (R. L. McCoy, *Modern Exterior Ballistics*, §9.7):
+ *
+ * - `lieskeReiter` (default): (9.56), with the Magnus force and moment,
+ *   solved self-consistently with the equations of motion.
+ * - `classical`: (9.57), without the Magnus force or moment.
+ * - `bradley`: (9.61), the closed form with the Magnus force and without the
+ *   Magnus moment.
+ */
+export type YawOfRepose = "lieskeReiter" | "classical" | "bradley";
+
+/**
+ * The trajectory model.
+ *
+ * - `pointMass` (default): drag and gravity on a point mass (McCoy Ch. 8); no
+ *   spin drift.
+ * - `modifiedPointMass`: adds the lift, Magnus force and yaw drag due to the
+ *   yaw of repose (McCoy §9.7), so spin drift appears in `windage`. Needs
+ *   `projectile.spin` with the tables listed under {@link SpinProperties}.
+ *   It neglects the transient yawing motion, needs a gyroscopically
+ *   stable projectile and assumes a small yaw of repose (see
+ *   `yawOfReposeLimit`).
+ */
+export type Model =
+  | { readonly kind: "pointMass" }
+  | {
+      readonly kind: "modifiedPointMass";
+      /** Default `"lieskeReiter"`. */
+      readonly yawOfRepose?: YawOfRepose;
+    };
+
+/**
  * A shot: a projectile fired at a muzzle velocity into an atmosphere, with
  * a sight and bore geometry. Omitted fields take the defaults shown.
  */
@@ -344,6 +415,15 @@ export interface Shot {
    * `liftForce` and `overturningMoment`. Default false.
    */
   readonly aerodynamicJump?: boolean;
+  /** The trajectory model. Default `{ kind: "pointMass" }`. */
+  readonly model?: Model;
+  /**
+   * The largest yaw of repose the modified point-mass model accepts, rad,
+   * strictly between 0 and π/2. Default 5° (0.0873 rad): the model takes
+   * cos α_t as 1 and the lift and Magnus force as linear in the yaw. A larger
+   * yaw of repose is an {@link OutOfRangeError} of kind `YawOfReposeTooLarge`.
+   */
+  readonly yawOfReposeLimit?: number;
 }
 
 /**
@@ -398,6 +478,24 @@ export interface TrajectoryPoint {
    * and H is nonzero (not in a vacuum).
    */
   readonly dynamicStability?: number;
+  /**
+   * Yaw of repose: the total angle of attack α_t between the axis and the
+   * velocity relative to the air, rad. Present with the modified point-mass
+   * model (not in a vacuum).
+   */
+  readonly yawOfRepose?: number;
+  /**
+   * Vertical component of the yaw of repose (nose above the air-relative
+   * velocity positive), rad: the angle whose sine is the component of the
+   * yaw vector along the upward normal to the air-relative velocity. Absent
+   * when that velocity is vertical.
+   */
+  readonly yawOfReposeVertical?: number;
+  /**
+   * Horizontal component of the yaw of repose (nose to the right positive),
+   * rad, defined like `yawOfReposeVertical`.
+   */
+  readonly yawOfReposeHorizontal?: number;
 }
 
 /** The desired point of impact relative to the line of sight, m. */
@@ -469,6 +567,8 @@ export interface AerodynamicCoefficients {
   readonly pitchDamping: number;
   /** Magnus moment coefficient C_Mpα. */
   readonly magnusMoment: number;
+  /** Magnus force coefficient C_Npα (does not enter the linear theory). Default 0. */
+  readonly magnusForce?: number;
 }
 
 /** The dimensionless inputs of the linear stability theory. */
