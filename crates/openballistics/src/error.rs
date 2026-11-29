@@ -30,13 +30,14 @@ pub enum Error {
         row: usize,
     },
     /// A drag coefficient was requested outside the Mach range covered by a
-    /// drag table.
+    /// drag model (a drag table, or the range over which an analytic drag
+    /// law is defined).
     MachOutOfRange {
         /// The requested Mach number.
         mach: f64,
-        /// Lowest Mach number covered by the table.
+        /// Lowest Mach number covered by the model.
         min: f64,
-        /// Highest Mach number covered by the table.
+        /// Highest Mach number covered by the model.
         max: f64,
     },
     /// A drag correction ([`crate::drag::CorrectedDrag`]) was evaluated
@@ -253,7 +254,7 @@ impl fmt::Display for Error {
             }
             Self::MachOutOfRange { mach, min, max } => write!(
                 f,
-                "Mach number {mach} is outside the drag table range [{min}, {max}]"
+                "Mach number {mach} is outside the drag model's range [{min}, {max}]"
             ),
             Self::DragCorrectionOutOfRange { mach, min, max } => write!(
                 f,

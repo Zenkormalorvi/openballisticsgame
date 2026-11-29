@@ -18,7 +18,7 @@ use openballistics::atmosphere::{
     ArmyStandardMetro, Humidity, SiteAtmosphere, SiteConditions, StandardAtmosphere,
     UniformAtmosphere,
 };
-use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
+use openballistics::drag::{ConstantDrag, DragTable, IngallsDrag, Interpolation, SmallSphereDrag};
 use openballistics::effects::{EarthRotation, MuzzleConditions};
 use openballistics::estimation::{BoundaryLayer, ProjectileGeometry};
 use openballistics::gravity::NormalGravity;
@@ -79,6 +79,10 @@ pub enum DragInput {
         /// The drag coefficient.
         drag_coefficient: f64,
     },
+    /// The Ingalls drag function.
+    Ingalls,
+    /// Miller's small-sphere drag function.
+    SmallSphere,
 }
 
 impl InterpolationInput {
@@ -110,6 +114,8 @@ impl DragInput {
             Self::Constant { drag_coefficient } => {
                 AnyDrag::Constant(ConstantDrag::new(*drag_coefficient)?)
             }
+            Self::Ingalls => AnyDrag::Ingalls(IngallsDrag::new()),
+            Self::SmallSphere => AnyDrag::SmallSphere(SmallSphereDrag::new()),
         })
     }
 }

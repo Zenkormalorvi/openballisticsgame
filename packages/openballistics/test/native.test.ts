@@ -503,6 +503,37 @@ const scenarios: Record<string, () => unknown> = {
     convertBallisticCoefficient(300, table("monotoneCubic"), { kind: "constant", dragCoefficient: 0.3 }, 1.2),
   dragCoefficient: () => dragCoefficient(table("monotoneCubic"), 0.95),
 
+  analyticDragCoefficients: () => {
+    const mach = [0.0, 0.5, 0.8, 1.0, 1.0981, 1.1, 1.5, 2.4, 3.2];
+    return {
+      ingalls: mach.map((m) => dragCoefficient({ kind: "ingalls" }, m)),
+      smallSphere: [...mach.slice(1), 4.0].map((m) => dragCoefficient({ kind: "smallSphere" }, m)),
+    };
+  },
+  ingallsTrajectory: () =>
+    trajectory(
+      {
+        projectile: { drag: { kind: "ingalls" }, ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.3) } },
+        atmosphere: { kind: "armyStandardMetro" },
+        muzzleVelocity: units.fromFeetPerSecond(2800),
+        elevation: units.fromMoa(60),
+      },
+      yards(100, 15),
+    ),
+  smallSphereTrajectory: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: { kind: "smallSphere" },
+          ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.107) },
+        },
+        atmosphere: { kind: "standard" },
+        muzzleVelocity: units.fromFeetPerSecond(1500),
+        elevation: units.fromMoa(30),
+      },
+      yards(50, 6),
+    ),
+
   muzzleVelocity: () => ({
     linear: muzzleVelocityAt(
       {

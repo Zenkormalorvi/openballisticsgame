@@ -13,8 +13,18 @@
 //! points it interpolates with one of the methods in [`Interpolation`]; it
 //! never extrapolates beyond the first or last Mach number and returns
 //! [`Error::MachOutOfRange`] instead.
+//!
+//! Two drag functions given in closed form by public sources are built in:
+//! [`IngallsDrag`], the drag of the standard projectile of the Ingalls
+//! ballistic tables, and [`SmallSphereDrag`], D. G. Miller's drag function
+//! for small spheres. Other reference drag functions (such as G1 or G7)
+//! can be supplied as a [`DragTable`].
+
+mod analytic;
 
 use alloc::vec::Vec;
+
+pub use analytic::{IngallsDrag, SmallSphereDrag};
 
 use crate::error::Error;
 

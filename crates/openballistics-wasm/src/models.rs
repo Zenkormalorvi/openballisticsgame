@@ -11,7 +11,7 @@ use openballistics::Error;
 use openballistics::atmosphere::{
     Air, ArmyStandardMetro, Atmosphere, SiteAtmosphere, StandardAtmosphere, UniformAtmosphere,
 };
-use openballistics::drag::{ConstantDrag, DragModel, DragTable};
+use openballistics::drag::{ConstantDrag, DragModel, DragTable, IngallsDrag, SmallSphereDrag};
 use openballistics::trajectory::{
     HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate,
 };
@@ -24,6 +24,10 @@ pub enum AnyDrag {
     Table(DragTable),
     /// A constant drag coefficient.
     Constant(ConstantDrag),
+    /// The Ingalls drag function.
+    Ingalls(IngallsDrag),
+    /// Miller's small-sphere drag function.
+    SmallSphere(SmallSphereDrag),
 }
 
 impl DragModel for AnyDrag {
@@ -31,6 +35,8 @@ impl DragModel for AnyDrag {
         match self {
             Self::Table(m) => m.drag_coefficient(mach),
             Self::Constant(m) => m.drag_coefficient(mach),
+            Self::Ingalls(m) => m.drag_coefficient(mach),
+            Self::SmallSphere(m) => m.drag_coefficient(mach),
         }
     }
 
@@ -38,6 +44,8 @@ impl DragModel for AnyDrag {
         match self {
             Self::Table(m) => m.mach_range(),
             Self::Constant(m) => m.mach_range(),
+            Self::Ingalls(m) => m.mach_range(),
+            Self::SmallSphere(m) => m.mach_range(),
         }
     }
 }

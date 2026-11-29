@@ -22,7 +22,9 @@ use openballistics::atmosphere::{
     ArmyStandardMetro, Atmosphere, Humidity, SiteAtmosphere, SiteConditions, StandardAtmosphere,
     UniformAtmosphere,
 };
-use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
+use openballistics::drag::{
+    ConstantDrag, DragModel, DragTable, IngallsDrag, Interpolation, SmallSphereDrag,
+};
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use openballistics::estimation::{
     BoundaryLayer, DragEstimate, DragEstimateWarning, ProjectileGeometry, REPORT_MACH_NUMBERS,
@@ -776,6 +778,50 @@ fn main() -> Result<(), Error> {
     out.insert(
         "dragCoefficient".into(),
         json!(table(Interpolation::MonotoneCubic)?.drag_coefficient(0.95)?),
+    );
+
+    // The built-in analytic drag functions: drag coefficients on both sides
+    // of zone boundaries, and a trajectory with each.
+    let mach = [0.0, 0.5, 0.8, 1.0, 1.0981, 1.1, 1.5, 2.4, 3.2];
+    out.insert(
+        "analyticDragCoefficients".into(),
+        json!({
+            "ingalls": mach
+                .iter()
+                .map(|&m| IngallsDrag::new().drag_coefficient(m))
+                .collect::<Result<Vec<_>, _>>()?,
+            "smallSphere": mach[1..]
+                .iter()
+                .chain(&[4.0])
+                .map(|&m| SmallSphereDrag::new().drag_coefficient(m))
+                .collect::<Result<Vec<_>, _>>()?,
+        }),
+    );
+    let shot = Shot::new(
+        Projectile::new(
+            IngallsDrag::new(),
+            BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.3))?,
+        ),
+        ArmyStandardMetro::standard(),
+        Velocity::from_feet_per_second(2800.0),
+    )
+    .with_elevation(Angle::from_moa(60.0));
+    out.insert(
+        "ingallsTrajectory".into(),
+        trajectory(&shot, &yards(100.0, 15))?,
+    );
+    let shot = Shot::new(
+        Projectile::new(
+            SmallSphereDrag::new(),
+            BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.107))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(1500.0),
+    )
+    .with_elevation(Angle::from_moa(30.0));
+    out.insert(
+        "smallSphereTrajectory".into(),
+        trajectory(&shot, &yards(50.0, 6))?,
     );
 
     // Muzzle velocity from propellant temperature.

@@ -88,7 +88,9 @@ source and every numerical step under error control.
 - Drag models (`openballistics::drag`): tabulated drag coefficient versus
   Mach curves with validated input, shape-preserving cubic or linear
   interpolation, and no silent extrapolation; a constant drag coefficient;
-  and a trait for custom models.
+  two built-in reference drag functions from public sources (the Ingalls
+  drag function and Miller's small-sphere drag function); and a trait for
+  custom models.
 - Drag estimation from geometry (`openballistics::estimation`): the
   zero-yaw drag coefficient and its components (head, skin friction,
   rotating band, boattail, base) from a projectile's dimensions, by
@@ -238,6 +240,29 @@ through the form factor i. The drag deceleration is ρ π C_D(M) Ṽ² / (8 C),
 where Ṽ is the speed relative to the air (R. L. McCoy, *Modern Exterior
 Ballistics*, Ch. 5 and 6). Drag tables are used at full resolution and are
 never extrapolated beyond their Mach range.
+
+Two reference drag functions are built in, evaluated in closed form exactly
+as their public sources print them:
+
+- `drag::IngallsDrag` (`{ kind: "ingalls" }` in JavaScript): the drag of the
+  standard projectile of the Ingalls ballistic tables, from the seven-zone
+  Mayevski–Zaboudski retardation law R = A vⁿ of J. M. Ingalls, *Ingalls'
+  Ballistic Tables*, Artillery Circular M (revised 1917), p. IV. The law is
+  converted to a drag coefficient with the Army Standard Metro density
+  0.075126 lb/ft³ and speed of sound 1120.27 ft/s; with these it reproduces
+  the Ingalls column of McCoy's Table 6.1 to its printed three decimals.
+  It is defined from Mach 0 to 3600/1120.27 ≈ 3.21 and, as printed, jumps by
+  up to 0.46 % at its zone boundaries.
+- `drag::SmallSphereDrag` (`{ kind: "smallSphere" }`): D. G. Miller's drag
+  function for smooth spheres 0.3 to 1 in. in diameter, ten linear segments
+  C_D = a + b v (*Ballistics Tables for Spheres 7.5 to 25 mm (0.3 to 1 in.)
+  in Diameter*, UCRL-52755, 1979, Table 1), from Mach 1/1120.27 to about
+  4.0. It is not the same function as McCoy's sphere function G_SP.
+
+The standard G-function family (G1, G2, G5, G6, G7, G8 and others) is not
+built in, because no public primary source of the full tables was
+available. Any such table can be supplied as a `DragTable` (`{ kind:
+"table" }`).
 
 ### Drag estimation from geometry
 
@@ -471,6 +496,10 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   outputs of ARBRL-TR-02293 (Figs. 26–28) to the printed three decimals,
   except two points of one example that fall in the excluded band above
   Mach 1.
+- The Ingalls and small-sphere drag functions are integrated (by quadrature
+  in the tests) into the Siacci space, time, inclination and altitude
+  functions and compared with the published Ingalls Table I and Miller
+  Table M; the Ingalls function also reproduces McCoy's Table 6.1.
 - The WebAssembly build, called through the JavaScript package, is checked
   against the native build on a set of scenarios covering every input kind;
   results agree to 1e-12 relative.
@@ -480,8 +509,9 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
 
 - Results are approximate simulations of a physical model. They must be
   verified independently before any real-world use.
-- Standard drag functions (G1, G7 and others) are not yet included; supply
-  your own drag table.
+- Standard drag functions (G1, G7 and others) are not included; supply
+  your own drag table. The built-in Ingalls and small-sphere functions are
+  defined only over the velocity ranges of their sources.
 - The modified point-mass model keeps only the yaw of repose, not the
   transient yawing motion, and neglects the pitch-damping force and moment;
   the six-degree-of-freedom model (optional feature) includes both, but

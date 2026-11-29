@@ -139,6 +139,25 @@ describe("out of range", () => {
     expect(details.max).toBe(0.85);
   });
 
+  it("reports a Mach number outside an analytic drag function", () => {
+    // The Ingalls law ends at 3600 ft/s and Miller's sphere law at
+    // 4481.1 ft/s (Mach 3600/1120.27 and 4481.1/1120.27).
+    let details = expectKind(
+      thrownBy(() => dragCoefficient({ kind: "ingalls" }, 3.5)),
+      OutOfRangeError,
+      "MachOutOfRange",
+    );
+    expect(details.min).toBe(0);
+    expect(details.max).toBe(3600 / 1120.27);
+    details = expectKind(
+      thrownBy(() => dragCoefficient({ kind: "smallSphere" }, 0)),
+      OutOfRangeError,
+      "MachOutOfRange",
+    );
+    expect(details.min).toBe(1 / 1120.27);
+    expect(details.max).toBe(4481.1 / 1120.27);
+  });
+
   it("reports an altitude outside the atmosphere", () => {
     const details = expectKind(thrownBy(() => airAt({ kind: "standard" }, 100_000)), OutOfRangeError, "AltitudeOutOfRange");
     expect(details.altitude).toBe(100_000);

@@ -27,6 +27,20 @@ export type Interpolation =
  *   least two points). The table is never extrapolated: a Mach number
  *   outside it is an {@link OutOfRangeError}.
  * - `constant`: the same drag coefficient at every Mach number.
+ * - `ingalls`: the Ingalls drag function, the drag of the standard
+ *   projectile of the Ingalls ballistic tables (J. M. Ingalls, *Ingalls'
+ *   Ballistic Tables*, Artillery Circular M, revised 1917, p. IV), from its
+ *   seven-zone retardation law R = A vⁿ with the Army Standard Metro density
+ *   0.075126 lb/ft³ and speed of sound 1120.27 ft/s. Defined from Mach 0
+ *   to 3600/1120.27 ≈ 3.2135; discontinuous by up to 0.46 % at the zone
+ *   boundaries, as printed.
+ * - `smallSphere`: D. G. Miller's drag function for smooth spheres 0.3 to
+ *   1 in. in diameter (UCRL-52755, 1979, Table 1), ten linear segments
+ *   C_D = a + b v. Defined from Mach 1/1120.27 to 4481.1/1120.27 ≈ 4.0.
+ *   Not the same function as McCoy's G_SP.
+ *
+ * Outside a model's Mach range the drag coefficient is an
+ * {@link OutOfRangeError}.
  */
 export type DragModel =
   | {
@@ -40,7 +54,9 @@ export type DragModel =
       readonly kind: "constant";
       /** The drag coefficient (dimensionless, finite and non-negative). */
       readonly dragCoefficient: number;
-    };
+    }
+  | { readonly kind: "ingalls" }
+  | { readonly kind: "smallSphere" };
 
 /**
  * A ballistic coefficient C = m / (i d²) referenced to the drag model, in

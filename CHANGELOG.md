@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `drag::IngallsDrag`: the Ingalls (Mayevski–Zaboudski) drag function,
+  evaluated from the seven-zone retardation law of Ingalls' Ballistic
+  Tables (Artillery Circular M, 1917) with the Army Standard Metro density
+  0.075126 lb/ft³ and speed of sound 1120.27 ft/s, for Mach 0 to
+  3600/1120.27.
+- `drag::SmallSphereDrag`: D. G. Miller's drag function for spheres 0.3 to
+  1 in. in diameter (UCRL-52755, 1979, Table 1), for Mach 1/1120.27 to
+  4481.1/1120.27.
+- The JavaScript package accepts the drag models `{ kind: "ingalls" }` and
+  `{ kind: "smallSphere" }`.
+
+### Changed
+
+- The message of `Error::MachOutOfRange` now refers to the drag model's
+  range rather than a drag table's, since analytic models report it too.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
