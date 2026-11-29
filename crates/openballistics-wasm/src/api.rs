@@ -11,10 +11,11 @@ use alloc::vec::Vec;
 use openballistics::atmosphere::Atmosphere;
 use openballistics::drag::DragModel;
 use openballistics::effects::aerodynamic_jump as core_jump;
+use openballistics::gravity::normal_gravity as core_normal_gravity;
 use openballistics::stability::{LinearStability, linear_stability as core_linear_stability};
 use openballistics::trajectory::convert_ballistic_coefficient as core_convert;
 use openballistics::units::{
-    AngularVelocity, ArealDensity, Density, Length, Temperature, Velocity,
+    Angle, AngularVelocity, ArealDensity, Density, Length, Temperature, Velocity,
 };
 
 use crate::error::BindingError;
@@ -133,6 +134,20 @@ pub fn air_at(atmosphere: &AtmosphereInput, altitude: f64) -> Result<AirOutput, 
         .build()?
         .air_at(Length::from_meters(altitude))?
         .into())
+}
+
+/// WGS 84 normal gravity (m/s²) at geodetic latitude `latitude` (rad) and
+/// height `ellipsoidal_height` (m) above the ellipsoid.
+///
+/// # Errors
+///
+/// Any error of the core function.
+pub fn normal_gravity(latitude: f64, ellipsoidal_height: f64) -> Result<f64, BindingError> {
+    Ok(core_normal_gravity(
+        Angle::from_radians(latitude),
+        Length::from_meters(ellipsoidal_height),
+    )?
+    .meters_per_second_squared())
 }
 
 /// The muzzle velocity (m/s) at propellant temperature `temperature` (K).

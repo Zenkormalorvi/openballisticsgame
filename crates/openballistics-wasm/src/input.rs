@@ -20,6 +20,7 @@ use openballistics::atmosphere::{
 };
 use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions};
+use openballistics::gravity::NormalGravity;
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, SpinProperties, StabilityParameters, Twist,
     YawCoefficientTable,
@@ -468,6 +469,35 @@ impl EarthRotationInput {
     pub fn build(&self) -> Result<EarthRotation, BindingError> {
         Ok(EarthRotation::new(
             Angle::from_radians(self.latitude),
+            Angle::from_radians(self.azimuth),
+        )?)
+    }
+}
+
+/// WGS 84 normal gravity along the trajectory: geodetic latitude (rad),
+/// ellipsoidal height of the muzzle (m) and azimuth of fire (rad).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NormalGravityInput {
+    /// Geodetic latitude of the muzzle, rad (positive north).
+    pub latitude: f64,
+    /// Height of the muzzle above the WGS 84 ellipsoid, m.
+    pub ellipsoidal_height: f64,
+    /// Azimuth of fire (the line of sight's horizontal projection), rad
+    /// clockwise from true north.
+    pub azimuth: f64,
+}
+
+impl NormalGravityInput {
+    /// Builds the core value.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the core constructor.
+    pub fn build(&self) -> Result<NormalGravity, BindingError> {
+        Ok(NormalGravity::new(
+            Angle::from_radians(self.latitude),
+            Length::from_meters(self.ellipsoidal_height),
             Angle::from_radians(self.azimuth),
         )?)
     }
@@ -1069,9 +1099,13 @@ pub struct ShotInput {
     /// Muzzle altitude above mean sea level, m.
     #[serde(default)]
     pub muzzle_altitude: Option<f64>,
-    /// Magnitude of gravity, m/s².
+    /// Magnitude of gravity, m/s² (constant along the path).
     #[serde(default)]
     pub gravity: Option<f64>,
+    /// WGS 84 normal gravity at the projectile's position, instead of a
+    /// constant magnitude. Not together with `gravity`.
+    #[serde(default)]
+    pub normal_gravity: Option<NormalGravityInput>,
     /// The wind.
     #[serde(default)]
     pub wind: Option<WindInput>,
@@ -1133,8 +1167,16 @@ impl ShotInput {
         if let Some(z) = self.muzzle_altitude {
             shot = shot.with_muzzle_altitude(Length::from_meters(z));
         }
+        if self.gravity.is_some() && self.normal_gravity.is_some() {
+            return Err(invalid(
+                "shot: give either `gravity` (constant) or `normalGravity`, not both",
+            ));
+        }
         if let Some(g) = self.gravity {
             shot = shot.with_gravity(Acceleration::from_meters_per_second_squared(g));
+        }
+        if let Some(g) = &self.normal_gravity {
+            shot = shot.with_normal_gravity(g.build()?);
         }
         if let Some(i) = &self.integrator {
             shot = shot.with_integrator(i.build()?);

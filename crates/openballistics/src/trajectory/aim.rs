@@ -140,7 +140,7 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
         // (2 V0²), expressed in the rifle frame (rotated by the cant).
         let (sight_up, sight_right) = self.sight_in_line_of_sight_frame();
         let v0 = self.muzzle_velocity.meters_per_second();
-        let g = self.gravity.meters_per_second_squared();
+        let g = self.muzzle_gravity()?;
         let aim_up = libm::atan((dh + sight_up) / r)
             + 0.5 * g * r * self.line_of_sight_angle.cos() / (v0 * v0);
         let aim_right = libm::atan((dw + sight_right) / r);

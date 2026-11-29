@@ -24,6 +24,7 @@ use openballistics::atmosphere::{
 };
 use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
+use openballistics::gravity::{NormalGravity, normal_gravity};
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, LinearStability, SpinProperties,
     StabilityParameters, Twist, YawCoefficientTable, linear_stability,
@@ -530,6 +531,39 @@ fn main() -> Result<(), Error> {
         modified.insert(name.into(), trajectory(&shot, &yards(100.0, 10))?);
     }
     out.insert("modifiedPointMass".into(), Value::Object(modified));
+
+    // WGS 84 normal gravity along the path, with the point-mass and the
+    // modified point-mass models, and the function itself.
+    let gravity = NormalGravity::new(
+        Angle::from_degrees(47.0),
+        Length::from_meters(450.0),
+        Angle::from_degrees(250.0),
+    )?;
+    let modified_shot = Shot::new(
+        projectile.clone(),
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(2650.0),
+    )
+    .with_earth_rotation(EarthRotation::new(
+        Angle::from_degrees(47.0),
+        Angle::from_degrees(250.0),
+    )?)
+    .with_normal_gravity(gravity)
+    .with_elevation(Angle::from_milliradians(9.0))
+    .with_model(Model::ModifiedPointMass {
+        yaw_of_repose: YawOfRepose::LieskeReiter,
+    });
+    out.insert(
+        "normalGravity".into(),
+        json!({
+            "pointMass": trajectory(&rifle()?.with_normal_gravity(gravity), &yards(100.0, 10))?,
+            "modifiedPointMass": trajectory(&modified_shot, &yards(100.0, 10))?,
+            "equator": normal_gravity(Angle::from_radians(0.0), Length::from_meters(0.0))?
+                .meters_per_second_squared(),
+            "site": normal_gravity(Angle::from_radians(0.8), Length::from_meters(1200.0))?
+                .meters_per_second_squared(),
+        }),
+    );
 
     #[cfg(feature = "six-dof")]
     {

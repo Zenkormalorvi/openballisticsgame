@@ -26,6 +26,11 @@ source and every numerical step under error control.
 - Earth rotation (`openballistics::effects`): the Coriolis acceleration
   from the full rotation vector for a given latitude and azimuth of the
   line of sight, at any elevation, switched on per shot.
+- Gravity (`openballistics::gravity`): constant by default, or WGS 84
+  normal gravity evaluated at the projectile's position along the path from
+  the muzzle's latitude and height above the ellipsoid, in every trajectory
+  model; `normal_gravity` gives its value at any point from −1 km to 100 km
+  above the ellipsoid.
 - Spin and stability (`openballistics::stability`): from the projectile's
   mass, moments of inertia, twist and aerodynamic coefficient tables, the
   spin rate is integrated along the path (spin damping at the local air
@@ -247,10 +252,22 @@ humidity of that atmosphere.
 ### Solver
 
 The point-mass model integrates McCoy's equations (8.1)–(8.6) with time as
-the independent variable. The model uses a flat earth with constant gravity;
-earth curvature and gravity variation are not included. The Coriolis
+the independent variable. The model uses a flat earth: gravity acts along
+the vertical at the muzzle and earth curvature is not included. The Coriolis
 acceleration −2 Ω × V of the rotating earth (McCoy (8.27)) is added when a
 shot is given its latitude and the azimuth of its line of sight.
+
+### Gravity
+
+By default the magnitude of gravity is constant (standard gravity unless
+set). `Shot::with_normal_gravity` uses instead the normal gravity of the
+WGS 84 ellipsoid (NIMA TR8350.2, 3rd ed. with Amendment 1, Ch. 4), the
+gravity of the rotating level ellipsoid including the centrifugal
+acceleration, evaluated at the projectile's true position at every step
+from the closed expressions of the report. It takes the geodetic latitude
+and the height above the ellipsoid (as a GNSS receiver reports it, not the
+altitude above mean sea level) of the muzzle and the azimuth of fire. The
+direction of gravity stays along the vertical at the muzzle.
 
 ### Spin, stability and aerodynamic jump
 
@@ -367,6 +384,11 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   for straight-line flight with drag.
 - Worked examples from McCoy, Ch. 8 (Figs. 8.3, 8.5, 8.6) are reproduced to
   the precision of the printed values.
+- Normal gravity is checked against the printed constants of the WGS 84
+  report (equatorial and polar gravity, the derived ellipsoid constants),
+  its Somigliana formula on the ellipsoid, its Taylor series near the
+  surface and its exact route through the spherical components; along a
+  trajectory, against a first-order perturbation solution in a vacuum.
 - Earth rotation is checked against the exact vacuum solution in the
   rotating frame and against McCoy's flat-fire Coriolis results (Ch. 8,
   §8.8), with the difference from the flat-fire approximation derived and
@@ -417,8 +439,11 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   needs a complete set of aerodynamic coefficients and is much slower. It
   models a rigid, symmetric projectile without canted fins or rocket
   motor, and does not accept velocity-banded ballistic coefficients.
-  Gravity is constant (no variation with latitude or altitude) and the
-  earth is flat in all models.
+  The earth is flat in all models: gravity acts along the vertical at the
+  muzzle, whose direction differs from the true local vertical by about
+  1.6 × 10⁻⁴ rad per kilometre of horizontal distance. Normal gravity is
+  that of the WGS 84 ellipsoid, without the anomalies of the real earth's
+  field.
 - Stability factors and the aerodynamic jump come from the linearized
   theory of yawing motion: small yaw and coefficients taken at their
   small-yaw values. The aerodynamic jump needs a gyroscopically stable

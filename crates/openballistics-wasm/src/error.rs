@@ -71,7 +71,8 @@ pub struct ErrorObject {
     /// The altitude requested, m.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub altitude: Option<f64>,
-    /// The height above the muzzle requested, m.
+    /// The height requested, m: above the muzzle for a wind profile, above
+    /// the WGS 84 ellipsoid for normal gravity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     /// The temperature requested, K.
@@ -179,6 +180,17 @@ impl From<&BindingError> for ErrorObject {
             } => Self {
                 kind: "AltitudeOutOfRange",
                 altitude: Some(altitude_m),
+                min: Some(min_m),
+                max: Some(max_m),
+                ..base
+            },
+            Error::GravityHeightOutOfRange {
+                height_m,
+                min_m,
+                max_m,
+            } => Self {
+                kind: "GravityHeightOutOfRange",
+                height: Some(height_m),
                 min: Some(min_m),
                 max: Some(max_m),
                 ..base

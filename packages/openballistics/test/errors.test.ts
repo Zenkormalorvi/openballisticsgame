@@ -25,6 +25,7 @@ import {
   init,
   lead,
   muzzleVelocityAt,
+  normalGravity,
   trajectory,
 } from "../src/index.js";
 
@@ -142,6 +143,42 @@ describe("out of range", () => {
     const details = expectKind(thrownBy(() => airAt({ kind: "standard" }, 100_000)), OutOfRangeError, "AltitudeOutOfRange");
     expect(details.altitude).toBe(100_000);
     expect(details.max).toBe(80_000);
+  });
+
+  it("reports a height outside the normal gravity model", () => {
+    const details = expectKind(thrownBy(() => normalGravity(0.5, 100_001)), OutOfRangeError, "GravityHeightOutOfRange");
+    expect(details.height).toBe(100_001);
+    expect(details.min).toBe(-1000);
+    expect(details.max).toBe(100_000);
+    const climbing = expectKind(
+      thrownBy(() =>
+        trajectory(
+          {
+            ...shot,
+            atmosphere: { kind: "uniform", density: 0, speedOfSound: 340, temperature: 288.15 },
+            muzzleVelocity: 300,
+            elevation: 1.4,
+            normalGravity: { latitude: 0.5, ellipsoidalHeight: 99_990, azimuth: 0 },
+          },
+          [100],
+        ),
+      ),
+      OutOfRangeError,
+      "GravityHeightOutOfRange",
+    );
+    expect(climbing.height).toBeGreaterThan(100_000);
+  });
+
+  it("rejects constant and normal gravity together", () => {
+    const error = thrownBy(() =>
+      trajectory({ ...shot, gravity: 9.8, normalGravity: { latitude: 0, ellipsoidalHeight: 0, azimuth: 0 } }, [100]),
+    );
+    expectKind(error, InvalidInputError, "InvalidInput");
+  });
+
+  it("reports an invalid latitude for normal gravity", () => {
+    const details = expectKind(thrownBy(() => normalGravity(2, 0)), InvalidInputError, "InvalidParameter");
+    expect(details.parameter).toBe("latitude");
   });
 
   it("reports a height outside the wind profile", () => {

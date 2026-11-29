@@ -1,0 +1,667 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::float_cmp)]
+
+//! Tests of the WGS 84 normal gravity model and of its use along a
+//! trajectory. The source is NIMA TR8350.2, *Department of Defense World
+//! Geodetic System 1984*, 3rd ed. (1997) with Amendment 1 (2000), cited as
+//! "TR8350.2". Expected values come from the printed constants of its
+//! Tables 3.3 and 3.4, from its Somigliana formula (4-1), its Taylor series
+//! (4-3) and its exact route (4-16)–(4-24), evaluated independently here,
+//! and from a first-order perturbation solution derived below, never from
+//! the library's own output.
+
+mod support;
+
+use openballistics::Error;
+use openballistics::atmosphere::{StandardAtmosphere, UniformAtmosphere};
+use openballistics::drag::{ConstantDrag, DragTable};
+use openballistics::gravity::{NormalGravity, normal_gravity};
+use openballistics::stability::{CoefficientTable, Twist};
+use openballistics::trajectory::{
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Model, Projectile, Shot, YawOfRepose,
+    ZeroOffset,
+};
+use openballistics::units::{
+    Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, Temperature,
+    Velocity,
+};
+
+// TR8350.2 Table 3.1 (defining parameters).
+const A: f64 = 6_378_137.0;
+const INVERSE_F: f64 = 298.257_223_563;
+const GM: f64 = 3_986_004.418e8;
+const OMEGA: f64 = 7_292_115.0e-11;
+// TR8350.2 Table 3.3 and Table 3.4 (printed derived constants).
+const E2_PRINTED: f64 = 6.694_379_990_14e-3;
+const GAMMA_E: f64 = 9.780_325_335_9;
+const GAMMA_P: f64 = 9.832_184_937_8;
+const K_PRINTED: f64 = 0.001_931_852_652_41;
+const M_PRINTED: f64 = 0.003_449_786_506_84;
+
+fn rel(a: f64, b: f64) -> f64 {
+    ((a - b) / b).abs()
+}
+
+fn g(lat_deg: f64, h: f64) -> f64 {
+    normal_gravity(Angle::from_degrees(lat_deg), Length::from_meters(h))
+        .unwrap()
+        .meters_per_second_squared()
+}
+
+/// Somigliana's closed formula, TR8350.2 (4-1), with the printed γ_e, k
+/// (Table 3.4) and e² (Table 3.3).
+fn somigliana(lat_deg: f64) -> f64 {
+    let s2 = lat_deg.to_radians().sin().powi(2);
+    GAMMA_E * (1.0 + K_PRINTED * s2) / (1.0 - E2_PRINTED * s2).sqrt()
+}
+
+#[test]
+fn equals_somigliana_on_the_ellipsoid() {
+    // The printed k exceeds bγ_p/(aγ_e) − 1 by about 6e-12 (the rounding of
+    // the printed γ_e, γ_p), so agreement to 1e-10 is expected.
+    for lat in [0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0, -45.0] {
+        let got = g(lat, 0.0);
+        assert!(rel(got, somigliana(lat)) <= 1e-10, "{lat}°: {got}");
+    }
+}
+
+#[test]
+fn reproduces_printed_equatorial_and_polar_gravity() {
+    // TR8350.2 Table 3.4: γ_e = 9.7803253359, γ_p = 9.8321849378 m/s²,
+    // printed to 1e-10. γ_e is matched within half a unit of its last
+    // digit. γ_p evaluated from the defining parameters is
+    // 9.83218493786…, which two independent readings of the report also
+    // obtained from (4-5) at u = b, β = π/2: the table's last digit is
+    // truncated rather than rounded, so one unit of it is allowed.
+    assert!((g(0.0, 0.0) - GAMMA_E).abs() <= 5e-11);
+    assert!((g(90.0, 0.0) - GAMMA_P).abs() <= 1e-10);
+    assert!((g(-90.0, 0.0) - GAMMA_P).abs() <= 1e-10);
+    // Consistency of the printed constants: γ_p = γ_e (1 + k)/√(1 − e²)
+    // (the φ = 90° limit of (4-1)), to the rounding of k.
+    assert!(rel(somigliana(90.0), GAMMA_P) < 1e-11);
+}
+
+#[test]
+fn agrees_with_the_taylor_series_near_the_surface() {
+    // TR8350.2 (4-3): γ_h = γ [1 − (2/a)(1 + f + m − 2f sin²φ) h + (3/a²) h²],
+    // with γ from Somigliana (4-1) and the printed m (Table 3.4).
+    //
+    // Bound on what (4-3) leaves out. Its coefficients are those of a
+    // sphere plus the corrections of first order in the small parameters
+    // f and m (≈ 0.0034 each); so (i) the coefficient of h is in error at
+    // second order, taken as (f + m)² times the leading 2/a; (ii) the
+    // coefficient of h² lacks its first-order corrections, taken as
+    // (f + m) times the leading 3/a²; (iii) the cubic term is omitted,
+    // whose spherical value (from γ ∝ (a + h)⁻²) is −4(h/a)³. The bound is
+    // the sum of these with unit coefficients:
+    // |Δγ|/γ ≤ (f + m)² 2|h|/a + 3(f + m)(h/a)² + 4|h/a|³
+    // (about 3e-8 at 2 km, where the linear term itself is 6e-4). It must
+    // also cover the 1e-10 difference of the Somigliana base value.
+    let f = 1.0 / INVERSE_F;
+    let m = M_PRINTED;
+    for lat_step in 0..=36 {
+        let lat = -90.0 + 5.0 * f64::from(lat_step);
+        let s2 = lat.to_radians().sin().powi(2);
+        let gamma = somigliana(lat);
+        for h in [-1000.0, -300.0, 100.0, 700.0, 1500.0, 2000.0] {
+            let taylor =
+                gamma * (1.0 - 2.0 / A * (1.0 + f + m - 2.0 * f * s2) * h + 3.0 / (A * A) * h * h);
+            let x = h / A;
+            let bound =
+                (f + m).powi(2) * 2.0 * x.abs() + 3.0 * (f + m) * x * x + 4.0 * x.abs().powi(3);
+            let got = g(lat, h);
+            assert!(
+                rel(got, taylor) <= bound + 2e-10,
+                "{lat}° {h} m: {} > {bound}",
+                rel(got, taylor)
+            );
+        }
+    }
+}
+
+/// An independent evaluation of TR8350.2 (4-5)–(4-13) at earth-centred
+/// (x, y, z), returning (u, β, γ_u, γ_β). The constants are recomputed
+/// here from Table 3.1. q and q′ are summed term by term (60 terms,
+/// largest first) from their series in t = E/u,
+/// q = Σ (−1)ⁿ⁺¹ 2n t²ⁿ⁺¹/((2n+1)(2n+3)) and
+/// q′ = Σ (−1)ⁿ⁺¹ 6 t²ⁿ/((2n+1)(2n+3)), n ≥ 1, which follow from the
+/// closed forms (4-11), (4-13) by expanding arctan t: the closed forms
+/// themselves lose about 6 digits to cancellation in f64.
+fn ellipsoidal_gravity(x: f64, y: f64, z: f64) -> (f64, f64, f64, f64) {
+    let f = 1.0 / INVERSE_F;
+    let b = A * (1.0 - f);
+    let e = (A * A - b * b).sqrt();
+    let series = |t: f64, prime: bool| -> f64 {
+        let mut sum = 0.0;
+        for n in 1..=60 {
+            let n = f64::from(n);
+            let sign = if n as i64 % 2 == 1 { 1.0 } else { -1.0 };
+            let denominator = (2.0 * n + 1.0) * (2.0 * n + 3.0);
+            sum += if prime {
+                sign * 6.0 * t.powf(2.0 * n) / denominator
+            } else {
+                sign * 2.0 * n * t.powf(2.0 * n + 1.0) / denominator
+            };
+        }
+        sum
+    };
+    let r2 = x * x + y * y + z * z;
+    let u =
+        (0.5 * (r2 - e * e) * (1.0 + (1.0 + 4.0 * e * e * z * z / (r2 - e * e).powi(2)).sqrt()))
+            .sqrt();
+    let beta = (z * (u * u + e * e).sqrt() / (u * (x * x + y * y).sqrt())).atan();
+    let w = ((u * u + e * e * beta.sin().powi(2)) / (u * u + e * e)).sqrt();
+    let q = series(e / u, false);
+    let q0 = series(e / b, false);
+    let q_prime = series(e / u, true);
+    let (sb, cb) = (beta.sin(), beta.cos());
+    let gamma_u = -(1.0 / w)
+        * (GM / (u * u + e * e)
+            + OMEGA * OMEGA * A * A * e / (u * u + e * e)
+                * (q_prime / q0)
+                * (0.5 * sb * sb - 1.0 / 6.0))
+        + (1.0 / w) * OMEGA * OMEGA * u * cb * cb;
+    let gamma_beta =
+        (1.0 / w) * OMEGA * OMEGA * A * A / (u * u + e * e).sqrt() * (q / q0) * sb * cb
+            - (1.0 / w) * OMEGA * OMEGA * (u * u + e * e).sqrt() * sb * cb;
+    (u, beta, gamma_u, gamma_beta)
+}
+
+/// Earth-centred coordinates of (φ, λ, h), TR8350.2 (4-14), (4-15).
+fn rectangular(lat: f64, lon: f64, h: f64) -> [f64; 3] {
+    let f = 1.0 / INVERSE_F;
+    let e2 = f * (2.0 - f);
+    let n = A / (1.0 - e2 * lat.sin().powi(2)).sqrt();
+    [
+        (n + h) * lat.cos() * lon.cos(),
+        (n + h) * lat.cos() * lon.sin(),
+        ((1.0 - e2) * n + h) * lat.sin(),
+    ]
+}
+
+fn mat_vec(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+#[test]
+fn magnitude_equals_the_exact_route_of_the_report() {
+    // TR8350.2 (4-17): γ_S = R₂ R₁ γ_E, with R₁ (4-18), R₂ (4-19), the
+    // geocentric latitude ψ, α = φ − ψ (4-20), γ_h (4-16), γ_φ (4-23) and
+    // |γ_total| = √(γ_h² + γ_φ²) (4-24). A non-zero longitude exercises the
+    // λ terms of R₁ and R₂. The report states |γ_h − |γ_total|| < 1 μgal
+    // (1e-8 m/s²) for heights up to 20 km (p. 4-6) and that γ_φ = 0 on the
+    // ellipsoid.
+    let lon = 37f64.to_radians();
+    for lat_deg in [-80.0, -45.0, -10.0, 0.0, 5.0, 30.0, 52.0, 70.0, 89.0] {
+        for h in [-1000.0, 0.0, 1500.0, 8000.0, 20_000.0, 60_000.0, 100_000.0] {
+            let lat = f64::to_radians(lat_deg);
+            let [x, y, z] = rectangular(lat, lon, h);
+            let (u, beta, gamma_u, gamma_beta) = ellipsoidal_gravity(x, y, z);
+            let e = {
+                let b = A * (1.0 - 1.0 / INVERSE_F);
+                (A * A - b * b).sqrt()
+            };
+            let w = ((u * u + e * e * beta.sin().powi(2)) / (u * u + e * e)).sqrt();
+            let k = u / (w * (u * u + e * e).sqrt());
+            let (sb, cb, sl, cl) = (beta.sin(), beta.cos(), lon.sin(), lon.cos());
+            let r1 = [
+                [k * cb * cl, -sb * cl / w, -sl],
+                [k * cb * sl, -sb * sl / w, cl],
+                [sb / w, k * cb, 0.0],
+            ];
+            let psi = z.atan2((x * x + y * y).sqrt());
+            let (sp, cp) = (psi.sin(), psi.cos());
+            let r2 = [
+                [cp * cl, cp * sl, sp],
+                [-sp * cl, -sp * sl, cp],
+                [-sl, cl, 0.0],
+            ];
+            let [gamma_r, gamma_psi, gamma_lambda] =
+                mat_vec(&r2, mat_vec(&r1, [gamma_u, gamma_beta, 0.0]));
+            let alpha = lat - psi;
+            let gamma_h = -gamma_r * alpha.cos() - gamma_psi * alpha.sin();
+            let gamma_phi = -gamma_r * alpha.sin() + gamma_psi * alpha.cos();
+            let total = gamma_h.hypot(gamma_phi);
+            let got = g(lat_deg, h);
+            assert!(
+                rel(got, total) <= 1e-13,
+                "{lat_deg}° {h} m: {got} vs {total}"
+            );
+            assert!(gamma_lambda.abs() < 1e-14);
+            if h == 0.0 {
+                assert!(gamma_phi.abs() < 1e-12, "γ_φ on the ellipsoid");
+            }
+            if h <= 20_000.0 {
+                assert!((gamma_h - got).abs() < 1e-8, "γ_h at {lat_deg}° {h} m");
+            }
+        }
+    }
+}
+
+#[test]
+fn rotation_matrices_are_orthonormal() {
+    // R₁ (4-18) and R₂ (4-19) are rotations: their columns (R₁) and rows
+    // (R₂) are orthonormal, so the magnitude is the same in every system.
+    let lon = 1.1_f64;
+    for (lat, h) in [(0.3, 500.0), (-1.2, 40_000.0), (1.5, 0.0)] {
+        let [x, y, z] = rectangular(lat, lon, h);
+        let (u, beta, _, _) = ellipsoidal_gravity(x, y, z);
+        let b = A * (1.0 - 1.0 / INVERSE_F);
+        let e = (A * A - b * b).sqrt();
+        let w = ((u * u + e * e * beta.sin().powi(2)) / (u * u + e * e)).sqrt();
+        let k = u / (w * (u * u + e * e).sqrt());
+        let (sb, cb, sl, cl) = (beta.sin(), beta.cos(), lon.sin(), lon.cos());
+        let columns = [
+            [k * cb * cl, k * cb * sl, sb / w],
+            [-sb * cl / w, -sb * sl / w, k * cb],
+            [-sl, cl, 0.0],
+        ];
+        for i in 0..3 {
+            for j in 0..3 {
+                let d: f64 = (0..3).map(|n| columns[i][n] * columns[j][n]).sum();
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!((d - expected).abs() < 1e-14, "R₁ {i}{j}: {d}");
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------- position mapping
+
+fn field(lat_deg: f64, h: f64, azimuth_deg: f64) -> NormalGravity {
+    NormalGravity::new(
+        Angle::from_degrees(lat_deg),
+        Length::from_meters(h),
+        Angle::from_degrees(azimuth_deg),
+    )
+    .unwrap()
+}
+
+fn at(f: &NormalGravity, x: f64, y: f64, z: f64) -> f64 {
+    f.magnitude_at(
+        Length::from_meters(x),
+        Length::from_meters(y),
+        Length::from_meters(z),
+    )
+    .unwrap()
+    .meters_per_second_squared()
+}
+
+#[test]
+fn straight_up_is_the_same_latitude_higher() {
+    // A point straight above the muzzle along its geodetic normal is at the
+    // same geodetic latitude and h₀ + Y (TR8350.2 (4-14): ∂r/∂h is the unit
+    // normal).
+    for (lat, h0) in [(0.0, 0.0), (47.0, 650.0), (-33.0, -200.0), (90.0, 10.0)] {
+        let f = field(lat, h0, 123.0);
+        assert_eq!(at(&f, 0.0, 0.0, 0.0), g(lat, h0));
+        for y in [-500.0, 3.0, 1000.0, 25_000.0] {
+            assert!(
+                rel(at(&f, 0.0, y, 0.0), g(lat, h0 + y)) < 1e-14,
+                "{lat}° {y}"
+            );
+        }
+    }
+}
+
+#[test]
+fn equatorial_points_have_the_exact_height() {
+    // At the equator the east direction (and the vertical) lie in the
+    // equatorial plane, whose points all have latitude 0 and height
+    // h = √((a + h₀ + Y)² + E²) − a for an east offset E. Downrange with
+    // azimuth 90° and crossrange with azimuth 0° both point east.
+    let h0 = 250.0;
+    for (x, z, az) in [
+        (3000.0, 0.0, 90.0),
+        (0.0, 3000.0, 0.0),
+        (-8000.0, 0.0, 90.0),
+    ] {
+        for y in [0.0, -40.0, 600.0] {
+            let east: f64 = x + z;
+            let h = ((A + h0 + y).powi(2) + east * east).sqrt() - A;
+            let f = field(0.0, h0, az);
+            assert!(rel(at(&f, x, y, z), g(0.0, h)) < 1e-14, "{x} {y} {z}");
+        }
+    }
+}
+
+#[test]
+fn north_and_south_offsets_move_the_latitude_oppositely() {
+    // Normal gravity grows toward the poles (TR8350.2 (4-1): k > 0, e² > 0).
+    // Firing north (AZ = 0) moves the point poleward in the northern
+    // hemisphere and AZ = 180° equatorward; in the southern hemisphere the
+    // roles are exchanged. Equal offsets east and west are mirror images
+    // (the field does not depend on longitude).
+    for x in [1000.0, 20_000.0] {
+        let north = at(&field(40.0, 300.0, 0.0), x, 0.0, 0.0);
+        let south = at(&field(40.0, 300.0, 180.0), x, 0.0, 0.0);
+        assert!(north > south);
+        let north = at(&field(-40.0, 300.0, 0.0), x, 0.0, 0.0);
+        let south = at(&field(-40.0, 300.0, 180.0), x, 0.0, 0.0);
+        assert!(south > north);
+        let east = at(&field(40.0, 300.0, 90.0), x, 0.0, 0.0);
+        let west = at(&field(40.0, 300.0, 270.0), x, 0.0, 0.0);
+        assert!(rel(east, west) < 1e-14);
+        // Crossrange to the right with AZ = 0 is east as well.
+        let right = at(&field(40.0, 300.0, 0.0), 0.0, 0.0, x);
+        assert!(rel(right, east) < 1e-14);
+    }
+    // The size of the north–south difference: (dγ/dφ)(2X/M) with M the
+    // meridian radius of curvature, to first order; checked against a
+    // centred difference of normal_gravity in latitude, which is
+    // independent of the mapping. M is taken as the length of the meridian
+    // arc per radian, √((dp/dφ)² + (dz/dφ)²) of (4-14), by a centred
+    // difference.
+    let (lat, x) = (40.0_f64, 1000.0);
+    let d = 1e-4_f64;
+    let dgdphi = (g(lat + d, 300.0) - g(lat - d, 300.0)) / (2.0 * d.to_radians());
+    let p1 = rectangular((lat + d).to_radians(), 0.0, 300.0);
+    let p0 = rectangular((lat - d).to_radians(), 0.0, 300.0);
+    let meridian_radius =
+        ((p1[0] - p0[0]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt() / (2.0 * d.to_radians());
+    let difference =
+        at(&field(lat, 300.0, 0.0), x, 0.0, 0.0) - at(&field(lat, 300.0, 180.0), x, 0.0, 0.0);
+    let expected = dgdphi * 2.0 * x / meridian_radius;
+    assert!(
+        rel(difference, expected) < 1e-3,
+        "{difference} vs {expected}"
+    );
+}
+
+// ------------------------------------------------------------ trajectories
+
+fn vacuum() -> UniformAtmosphere {
+    UniformAtmosphere::new(
+        Density::from_kilograms_per_cubic_meter(0.0),
+        Velocity::from_meters_per_second(340.0),
+        Temperature::from_celsius(15.0),
+    )
+    .unwrap()
+}
+
+fn tight() -> Integrator {
+    Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(1e-13)
+            .with_position(Length::from_meters(1e-12))
+            .with_velocity(Velocity::from_meters_per_second(1e-12))
+            .with_spin(AngularVelocity::from_radians_per_second(1e-12)),
+    )
+}
+
+fn vacuum_shot(v0: f64) -> Shot<ConstantDrag, UniformAtmosphere> {
+    let projectile = Projectile::new(
+        ConstantDrag::new(0.0).unwrap(),
+        BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.3)).unwrap(),
+    );
+    Shot::new(projectile, vacuum(), Velocity::from_meters_per_second(v0)).with_integrator(tight())
+}
+
+#[test]
+fn vacuum_drop_follows_the_free_air_gradient() {
+    // Flat fire in a vacuum at the equator toward the east (φ₀ = 0,
+    // AZ = 90°, h₀ = 0). Points (x, y) of the trajectory frame lie in the
+    // equatorial plane at height h = √((a + y)² + x²) − a ≈ y + x²/(2a).
+    // (4-3) at φ = 0 gives γ(h) = γ_e (1 − G' h + …) with the free-air
+    // gradient G = γ_e (2/a)(1 + f + m). With x = V t and
+    // y'' = −γ_e + G (y + x²/(2a)), the zeroth-order path is
+    // y₀ = −γ_e t²/2 and the first-order correction solves
+    // y₁'' = G t² (V²/(2a) − γ_e/2), y₁(0) = y₁'(0) = 0:
+    //
+    // y₁ = G t⁴ (V²/a − γ_e)/24.
+    //
+    // The difference between this shot and the same shot with constant
+    // gravity equal to the muzzle value γ_e is y₁. Neglected: (i) G y₁ in
+    // the forcing (relative G t²/30 ≈ 1e-6 of y₁); (ii) the h² term of
+    // (4-3), 3γ_e(h/a)² ≤ 1e-9 m/s² here, which moves y by under 1e-8 m;
+    // (iii) the second-order error of the gradient in (4-3), (f + m)² ≈
+    // 5e-5 of y₁ (see the Taylor-series test); (iv) the x⁴/(8a³) term of
+    // the height, under 1e-8 m. Tolerance: 1e-4 |y₁| + 1e-8 m.
+    let f = 1.0 / INVERSE_F;
+    let big_g = GAMMA_E * 2.0 / A * (1.0 + f + M_PRINTED);
+    let v0 = 800.0;
+    let normal = vacuum_shot(v0).with_normal_gravity(field(0.0, 0.0, 90.0));
+    let g0 = g(0.0, 0.0);
+    let constant = vacuum_shot(v0).with_gravity(Acceleration::from_meters_per_second_squared(g0));
+    let ranges: Vec<Length> = [250.0, 500.0, 1000.0, 1500.0, 2000.0]
+        .iter()
+        .map(|&r| Length::from_meters(r))
+        .collect();
+    let a = normal.trajectory(&ranges).unwrap();
+    let b = constant.trajectory(&ranges).unwrap();
+    for (p, q) in a.iter().zip(&b) {
+        let t = p.range.meters() / v0;
+        let y1 = big_g * t.powi(4) * (v0 * v0 / A - GAMMA_E) / 24.0;
+        let difference = p.height.meters() - q.height.meters();
+        assert!(
+            (difference - y1).abs() <= 1e-4 * y1.abs() + 1e-8,
+            "at {} m: {difference} vs {y1}",
+            p.range.meters()
+        );
+        // The constant-gravity run itself is the exact parabola.
+        assert!((q.height.meters() + 0.5 * g0 * t * t).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn last_gravity_setting_wins() {
+    let n = field(10.0, 0.0, 0.0);
+    let a = vacuum_shot(500.0).with_normal_gravity(n);
+    assert_eq!(a.normal_gravity(), Some(n));
+    let b = a
+        .clone()
+        .with_gravity(Acceleration::from_meters_per_second_squared(9.8));
+    assert_eq!(b.normal_gravity(), None);
+    let c = vacuum_shot(500.0)
+        .with_gravity(Acceleration::from_meters_per_second_squared(9.8))
+        .with_normal_gravity(n);
+    let ranges = [Length::from_meters(300.0)];
+    assert_eq!(
+        c.trajectory(&ranges).unwrap(),
+        a.trajectory(&ranges).unwrap()
+    );
+}
+
+#[test]
+fn zeroing_with_normal_gravity_hits_the_line_of_sight() {
+    let shot = vacuum_shot(800.0)
+        .with_sight_height(Length::from_meters(0.05))
+        .with_normal_gravity(field(45.0, 1200.0, 30.0));
+    let distance = Length::from_meters(600.0);
+    let solution = shot.zero(distance, ZeroOffset::default()).unwrap();
+    let p = shot
+        .with_elevation(solution.elevation)
+        .with_windage(solution.windage)
+        .trajectory(&[distance])
+        .unwrap();
+    assert!(p[0].height_above_line_of_sight.meters().abs() < 1e-8);
+}
+
+fn mass() -> Mass {
+    Mass::from_grains(168.0)
+}
+
+fn spin_projectile() -> Projectile<DragTable> {
+    let twist = Twist::right_hand(Length::from_inches(12.0)).unwrap();
+    Projectile::from_mass_and_diameter(support::drag_table(), mass(), support::diameter(), 1.0)
+        .unwrap()
+        .with_spin(
+            support::modified_point_mass_properties(mass(), twist).with_pitch_damping_force(
+                CoefficientTable::new(&[(0.0, 0.0), (2.5, 0.0)]).unwrap(),
+            ),
+        )
+}
+
+/// The height difference at each range between the shot with normal
+/// gravity and the same shot with constant gravity equal to its muzzle
+/// value.
+fn gradient_effect(model: Model, integrator: Integrator, yards: &[f64]) -> Vec<f64> {
+    let base = Shot::new(
+        spin_projectile(),
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(2600.0),
+    )
+    .with_elevation(Angle::from_nato_mils(14.95))
+    .with_integrator(integrator)
+    .with_model(model);
+    let ranges: Vec<Length> = yards.iter().map(|&y| Length::from_yards(y)).collect();
+    let normal = base
+        .clone()
+        .with_normal_gravity(field(0.0, 0.0, 90.0))
+        .trajectory(&ranges)
+        .unwrap();
+    let constant = base
+        .with_gravity(Acceleration::from_meters_per_second_squared(g(0.0, 0.0)))
+        .trajectory(&ranges)
+        .unwrap();
+    normal
+        .iter()
+        .zip(&constant)
+        .map(|(a, b)| a.height.meters() - b.height.meters())
+        .collect()
+}
+
+#[test]
+fn every_model_sees_the_same_gravity_gradient() {
+    // The gradient effect is a small perturbation of each path, linear in
+    // the height and time of flight along it. The paths of the three
+    // models differ only by the spin-induced forces, which change height
+    // and time of flight by about 1e-3 relative or less at these ranges
+    // (McCoy Example 9.1: drift of a few centimetres at 600 yd), so the
+    // effect of the same gravity field on each must agree to about that;
+    // 2e-3 is allowed (the integration error of the differences, about
+    // 1e-10 m on effects of 3e-7 m and more, is below 1e-3). The
+    // point-mass effect is checked against the closed form in
+    // `vacuum_drop_follows_the_free_air_gradient`.
+    let yards = [300.0, 600.0];
+    let point_mass = gradient_effect(Model::PointMass, tight(), &yards);
+    let modified = gradient_effect(
+        Model::ModifiedPointMass {
+            yaw_of_repose: YawOfRepose::LieskeReiter,
+        },
+        tight(),
+        &yards,
+    );
+    for (pm, mpm) in point_mass.iter().zip(&modified) {
+        // Above the muzzle (this path rises first) gravity is weaker, so
+        // the path is higher.
+        assert!(*pm > 0.0);
+        assert!(rel(*mpm, *pm) < 2e-3, "modified point mass {mpm} vs {pm}");
+    }
+    #[cfg(feature = "six-dof")]
+    {
+        let rigid = gradient_effect(
+            Model::SixDegreesOfFreedom(openballistics::trajectory::SixDofLaunch::default()),
+            Integrator::AdaptiveRungeKutta4(
+                AdaptiveTolerances::default()
+                    .with_relative(1e-12)
+                    .with_position(Length::from_meters(1e-10))
+                    .with_velocity(Velocity::from_meters_per_second(1e-10))
+                    .with_axis(1e-12)
+                    .with_angular_momentum(AngularVelocity::from_radians_per_second(1e-10)),
+            ),
+            &yards,
+        );
+        for (pm, rb) in point_mass.iter().zip(&rigid) {
+            assert!(rel(*rb, *pm) < 2e-3, "six degrees of freedom {rb} vs {pm}");
+        }
+    }
+}
+
+#[test]
+fn default_integrator_resolves_the_gravity_gradient() {
+    // The default tolerances against the tight reference: the error in
+    // the gradient effect must be at least two orders of magnitude below
+    // the effect itself.
+    let yards = [300.0, 600.0, 1000.0];
+    let reference = gradient_effect(Model::PointMass, tight(), &yards);
+    let default = gradient_effect(Model::PointMass, Integrator::default(), &yards);
+    for (r, d) in reference.iter().zip(&default) {
+        assert!((d - r).abs() < 1e-2 * r.abs(), "{d} vs {r}");
+    }
+}
+
+// ----------------------------------------------------------------- limits
+
+#[test]
+fn invalid_inputs_are_rejected() {
+    let ok = Angle::from_degrees(10.0);
+    let zero = Length::from_meters(0.0);
+    for lat in [90.0001, -90.0001, f64::NAN] {
+        assert!(matches!(
+            NormalGravity::new(Angle::from_degrees(lat), zero, ok),
+            Err(Error::InvalidParameter {
+                parameter: "latitude",
+                ..
+            })
+        ));
+        assert!(matches!(
+            normal_gravity(Angle::from_degrees(lat), zero),
+            Err(Error::InvalidParameter {
+                parameter: "latitude",
+                ..
+            })
+        ));
+    }
+    assert!(matches!(
+        NormalGravity::new(ok, zero, Angle::from_radians(f64::INFINITY)),
+        Err(Error::InvalidParameter {
+            parameter: "azimuth",
+            ..
+        })
+    ));
+    assert!(matches!(
+        NormalGravity::new(ok, Length::from_meters(f64::NAN), ok),
+        Err(Error::InvalidParameter {
+            parameter: "ellipsoidal height",
+            ..
+        })
+    ));
+    for h in [-1000.001, 100_000.001, 1e7] {
+        let expected = Error::GravityHeightOutOfRange {
+            height_m: h,
+            min_m: -1000.0,
+            max_m: 100_000.0,
+        };
+        assert_eq!(
+            NormalGravity::new(ok, Length::from_meters(h), ok),
+            Err(expected.clone())
+        );
+        assert_eq!(normal_gravity(ok, Length::from_meters(h)), Err(expected));
+    }
+    // The limits themselves are valid.
+    for h in [-1000.0, 100_000.0] {
+        assert!(NormalGravity::new(ok, Length::from_meters(h), ok).is_ok());
+        assert!(normal_gravity(ok, Length::from_meters(h)).is_ok());
+    }
+    let f = field(10.0, 0.0, 0.0);
+    assert!(matches!(
+        f.magnitude_at(Length::from_meters(f64::NAN), zero, zero),
+        Err(Error::InvalidParameter { .. })
+    ));
+    assert!(matches!(
+        f.magnitude_at(zero, Length::from_meters(-1500.0), zero),
+        Err(Error::GravityHeightOutOfRange { .. })
+    ));
+}
+
+#[test]
+fn trajectory_leaving_the_valid_heights_is_an_error() {
+    // From 99.99 km above the ellipsoid, fired steeply upward: the path
+    // passes 100 km within the first range.
+    let shot = vacuum_shot(300.0)
+        .with_elevation(Angle::from_degrees(80.0))
+        .with_normal_gravity(field(30.0, 99_990.0, 0.0));
+    let result = shot.trajectory(&[Length::from_meters(100.0)]);
+    assert!(
+        matches!(result, Err(Error::GravityHeightOutOfRange { max_m, .. }) if max_m == 100_000.0),
+        "{result:?}"
+    );
+}

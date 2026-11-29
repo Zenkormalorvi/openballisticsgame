@@ -102,3 +102,24 @@ fn rejects_invalid_wind_profiles() {
         serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
     assert_eq!(ok, round_trip);
 }
+
+#[test]
+fn rejects_invalid_normal_gravity() {
+    use openballistics::gravity::NormalGravity;
+    for json in [
+        r#"{"latitude":1.6,"ellipsoidal_height":0.0,"azimuth":0.0}"#,
+        r#"{"latitude":0.5,"ellipsoidal_height":100001.0,"azimuth":0.0}"#,
+        r#"{"latitude":0.5,"ellipsoidal_height":-1001.0,"azimuth":0.0}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<NormalGravity>(json).is_err(),
+            "{json}"
+        );
+    }
+    let ok: NormalGravity =
+        serde_json::from_str(r#"{"latitude":0.5,"ellipsoidal_height":350.0,"azimuth":2.0}"#)
+            .unwrap();
+    let round_trip: NormalGravity =
+        serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
+    assert_eq!(ok, round_trip);
+}

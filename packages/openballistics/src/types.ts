@@ -448,8 +448,19 @@ export interface Shot {
   readonly cant?: number;
   /** Altitude of the muzzle above mean sea level, m. Default 0. */
   readonly muzzleAltitude?: number;
-  /** Magnitude of gravity, m/s² (constant along the path). Default 9.80665. */
+  /**
+   * Magnitude of gravity, m/s², constant along the path. Default 9.80665.
+   * It should be the local effective gravity (including the centrifugal
+   * acceleration of the earth's rotation). Not together with
+   * `normalGravity`.
+   */
   readonly gravity?: number;
+  /**
+   * WGS 84 normal gravity evaluated at the projectile's position at every
+   * step, instead of a constant magnitude. Not together with `gravity`.
+   * Default: off (constant gravity).
+   */
+  readonly normalGravity?: NormalGravity;
   /** The wind. Default: no wind. */
   readonly wind?: Wind;
   /** The integration method. Default: adaptive. */
@@ -489,6 +500,35 @@ export interface EarthRotation {
   /**
    * Azimuth of the line of sight (its horizontal projection), rad
    * clockwise from true north.
+   */
+  readonly azimuth: number;
+}
+
+/**
+ * WGS 84 normal gravity along the trajectory (NIMA TR8350.2, 3rd ed. with
+ * Amendment 1, (4-5)–(4-15)): the gravity of the rotating level
+ * ellipsoid, including the centrifugal acceleration of the earth's
+ * rotation. Its magnitude is evaluated at the projectile's true position
+ * (from the muzzle's latitude and height and the azimuth of fire); its
+ * direction stays along the vertical at the muzzle. Every point of the
+ * path must lie between −1 km and 100 km above the ellipsoid, or the
+ * trajectory throws an {@link OutOfRangeError} of kind
+ * `GravityHeightOutOfRange`.
+ */
+export interface NormalGravity {
+  /** Geodetic latitude of the muzzle, rad (positive north, −π/2 to π/2). */
+  readonly latitude: number;
+  /**
+   * Height of the muzzle above the WGS 84 ellipsoid, m (−1000 to 100000).
+   * This is the height a GNSS receiver reports, not the altitude above
+   * mean sea level used by the atmosphere (`muzzleAltitude`); the two
+   * differ by the geoid undulation, up to about ±100 m.
+   */
+  readonly ellipsoidalHeight: number;
+  /**
+   * Azimuth of fire (the line of sight's horizontal projection), rad
+   * clockwise from true north. The same convention as
+   * {@link EarthRotation}.
    */
   readonly azimuth: number;
 }

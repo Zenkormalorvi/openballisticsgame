@@ -36,7 +36,8 @@ use crate::units::{Angle, AngularVelocity, Density, Velocity};
 /// centrifugal acceleration of the rotating earth is part of the local
 /// effective gravity, which the caller supplies with
 /// [`Shot::with_gravity`](crate::trajectory::Shot::with_gravity), as in
-/// McCoy Ch. 8.
+/// McCoy Ch. 8, or which is included in the WGS 84 normal gravity of
+/// [`Shot::with_normal_gravity`](crate::trajectory::Shot::with_normal_gravity).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(
     feature = "serde",
@@ -50,7 +51,8 @@ pub struct EarthRotation {
 
 impl EarthRotation {
     /// The rotation rate of the earth, ω = 7.292 115 × 10⁻⁵ rad/s (a
-    /// defining parameter of WGS 84).
+    /// defining parameter of WGS 84: NIMA TR8350.2, 3rd ed., Table 3.1).
+    /// The same constant is used by [`crate::gravity`].
     pub const ANGULAR_VELOCITY: AngularVelocity =
         AngularVelocity::from_radians_per_second(7.292_115e-5);
 

@@ -206,6 +206,16 @@ pub enum Error {
         /// The weighted sum of squared residuals χ² reached.
         chi_squared: f64,
     },
+    /// The normal gravity model ([`crate::gravity`]) was evaluated at a
+    /// height above the WGS 84 ellipsoid outside its valid range.
+    GravityHeightOutOfRange {
+        /// The ellipsoidal height, in metres.
+        height_m: f64,
+        /// Lowest valid height, in metres.
+        min_m: f64,
+        /// Highest valid height, in metres.
+        max_m: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -234,6 +244,14 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "altitude {altitude_m} m is outside the atmosphere model's valid range [{min_m} m, {max_m} m]"
+            ),
+            Self::GravityHeightOutOfRange {
+                height_m,
+                min_m,
+                max_m,
+            } => write!(
+                f,
+                "height {height_m} m above the WGS 84 ellipsoid is outside the normal gravity model's valid range [{min_m} m, {max_m} m]"
             ),
             Self::NotMovingDownrange { range_m } => write!(
                 f,

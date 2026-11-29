@@ -161,6 +161,17 @@ pub fn air_at_js(atmosphere: JsValue, altitude: f64) -> Result<JsValue, JsValue>
     to_js(api::air_at(&atmosphere, altitude))
 }
 
+/// WGS 84 normal gravity (m/s²) at a geodetic latitude (rad) and a height
+/// (m) above the ellipsoid. See `openballistics::gravity::normal_gravity`.
+///
+/// # Errors
+///
+/// Throws an error object for any core error.
+#[wasm_bindgen(js_name = normalGravity)]
+pub fn normal_gravity_js(latitude: f64, ellipsoidal_height: f64) -> Result<JsValue, JsValue> {
+    to_js(api::normal_gravity(latitude, ellipsoidal_height))
+}
+
 /// The muzzle velocity (m/s) at a propellant temperature (K).
 ///
 /// # Errors

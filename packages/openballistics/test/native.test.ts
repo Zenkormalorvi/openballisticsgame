@@ -37,6 +37,7 @@ import {
   monteCarlo,
   muzzleVelocityAt,
   nominalImpact,
+  normalGravity,
   sensitivities,
   trajectory,
   units,
@@ -411,6 +412,27 @@ const scenarios: Record<string, () => unknown> = {
   }),
 
   sixDegreesOfFreedom: () => trajectory(rigidShot, yards(100, 8)),
+
+  normalGravity: () => {
+    const gravity = { latitude: units.fromDegrees(47), ellipsoidalHeight: 450, azimuth: units.fromDegrees(250) };
+    return {
+      pointMass: trajectory({ ...rifle, normalGravity: gravity }, yards(100, 10)),
+      modifiedPointMass: trajectory(
+        {
+          projectile: modifiedShot("lieskeReiter").projectile,
+          atmosphere: { kind: "standard" },
+          muzzleVelocity: units.fromFeetPerSecond(2650),
+          earthRotation: { latitude: units.fromDegrees(47), azimuth: units.fromDegrees(250) },
+          normalGravity: gravity,
+          elevation: units.fromMilliradians(9),
+          model: { kind: "modifiedPointMass", yawOfRepose: "lieskeReiter" },
+        },
+        yards(100, 10),
+      ),
+      equator: normalGravity(0, 0),
+      site: normalGravity(0.8, 1200),
+    };
+  },
 
   linearStability: () => ({
     state: linearStability(spin, coefficients, 1.2, 780, 17000),

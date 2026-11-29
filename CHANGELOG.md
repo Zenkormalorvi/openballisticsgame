@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `gravity` module: `normal_gravity` (the WGS 84 normal gravity at a
+  geodetic latitude and ellipsoidal height, from the closed expressions of
+  NIMA TR8350.2) and `NormalGravity`, set with `Shot::with_normal_gravity`,
+  which evaluates the magnitude of gravity at the projectile's position in
+  every trajectory model. `Error::GravityHeightOutOfRange` for heights
+  outside −1 km to 100 km. The JavaScript package adds `normalGravity`, the
+  shot field `normalGravity` and the error kind `GravityHeightOutOfRange`.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

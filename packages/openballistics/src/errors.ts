@@ -26,6 +26,8 @@
  *   the Mach numbers flown (`mach`, knots `min` to `max`).
  * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
  *   `TemperatureOutOfRange`: a model was evaluated outside its range.
+ * - `GravityHeightOutOfRange`: normal gravity was evaluated at a height
+ *   above the WGS 84 ellipsoid (`height`, m) outside `min` to `max`.
  * - `NotMovingDownrange`: the projectile stopped moving along the line of
  *   sight before the last requested range.
  * - `BandBoundaryReversal`: ballistic-coefficient bands trap the airspeed
@@ -62,6 +64,12 @@ export type ErrorDetails =
   | {
       readonly kind: "AltitudeOutOfRange";
       readonly altitude: number;
+      readonly min: number;
+      readonly max: number;
+    }
+  | {
+      readonly kind: "GravityHeightOutOfRange";
+      readonly height: number;
       readonly min: number;
       readonly max: number;
     }
@@ -134,7 +142,8 @@ export class InvalidInputError extends OpenBallisticsError {}
 /**
  * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
  * `DragCorrectionOutOfRange`,
- * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`,
+ * `AltitudeOutOfRange`, `GravityHeightOutOfRange`, `WindHeightOutOfRange`,
+ * `TemperatureOutOfRange`,
  * `YawOutOfRange`, `YawOfReposeTooLarge`, `GyroscopicallyUnstable`).
  */
 export class OutOfRangeError extends OpenBallisticsError {}
@@ -161,6 +170,7 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   MachOutOfRange: OutOfRangeError,
   DragCorrectionOutOfRange: OutOfRangeError,
   AltitudeOutOfRange: OutOfRangeError,
+  GravityHeightOutOfRange: OutOfRangeError,
   WindHeightOutOfRange: OutOfRangeError,
   TemperatureOutOfRange: OutOfRangeError,
   NotMovingDownrange: TrajectoryError,

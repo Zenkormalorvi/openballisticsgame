@@ -26,10 +26,22 @@
 //!
 //! Right-handed, earth-fixed, origin at the muzzle: x downrange (horizontal,
 //! along the azimuth of fire), y up, z to the right looking downrange.
-//! Gravity acts along −y with constant magnitude. This is the flat-earth
-//! frame of McCoy's point-mass model: the curvature of the earth and the
-//! change in the direction of gravity along the path are not included in
-//! this model.
+//! Gravity acts along −y. This is the flat-earth frame of McCoy's
+//! point-mass model: the curvature of the earth and the change in the
+//! direction of gravity along the path are not included in this model.
+//!
+//! # Gravity
+//!
+//! By default the magnitude of gravity is constant along the path
+//! ([`Shot::with_gravity`], standard gravity g_n unless set). With
+//! [`Shot::with_normal_gravity`] it is instead the WGS 84 normal gravity
+//! ([`NormalGravity`]) at the projectile's position, evaluated at every
+//! evaluation of the equations of motion in every model: it varies with the
+//! latitude and the height above the ellipsoid along the path. Normal
+//! gravity includes the centrifugal acceleration of the earth's rotation,
+//! so with [`Shot::with_earth_rotation`] the Coriolis acceleration is the
+//! only term added for the rotation. Its direction stays −y (see
+//! [`NormalGravity`]).
 //!
 //! # Earth rotation
 //!
@@ -192,6 +204,7 @@ use crate::atmosphere::{Air, Atmosphere};
 use crate::drag::DragModel;
 use crate::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use crate::error::Error;
+use crate::gravity::{GravityField, NormalGravity};
 use crate::stability::{AerodynamicCoefficients, SpinProperties, damping_and_magnus_lift_terms};
 use crate::units::{
     Acceleration, Angle, AngularVelocity, ArealDensity, Energy, Length, Mass, Time, Velocity,
@@ -890,6 +903,24 @@ pub struct TrajectoryPoint {
     pub axis_length_error: Option<f64>,
 }
 
+/// The gravity model of a shot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Gravity {
+    /// A constant magnitude along −y.
+    Constant(Acceleration),
+    /// WGS 84 normal gravity at the projectile's position, along −y.
+    Normal(NormalGravity),
+}
+
+/// The gravity model prepared for a trajectory.
+#[derive(Debug, Clone, Copy)]
+enum SolverGravity {
+    /// Constant magnitude, m/s².
+    Constant(f64),
+    /// Normal gravity.
+    Normal(GravityField),
+}
+
 /// A shot: a projectile fired at a muzzle velocity, with a given sight and
 /// bore geometry, into an atmosphere and a wind.
 ///
@@ -914,7 +945,7 @@ pub struct Shot<D, A, W = Wind> {
     lateral_sight_offset: Length,
     muzzle_altitude: Length,
     wind: W,
-    gravity: Acceleration,
+    gravity: Gravity,
     integrator: Integrator,
     max_steps: u64,
     earth_rotation: Option<EarthRotation>,
@@ -941,7 +972,7 @@ impl<D: DragModel, A: Atmosphere> Shot<D, A, Wind> {
             lateral_sight_offset: Length::from_meters(0.0),
             muzzle_altitude: Length::from_meters(0.0),
             wind: Wind::default(),
-            gravity: Acceleration::STANDARD_GRAVITY,
+            gravity: Gravity::Constant(Acceleration::STANDARD_GRAVITY),
             integrator: Integrator::default(),
             max_steps: 10_000_000,
             earth_rotation: None,
@@ -1047,12 +1078,49 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
         }
     }
 
-    /// Sets the magnitude of the acceleration of gravity (constant along
-    /// the path in this model).
+    /// Sets the magnitude of the acceleration of gravity, constant along
+    /// the path (default standard gravity g_n = 9.806 65 m/s²). It should
+    /// be the local effective gravity, which includes the centrifugal
+    /// acceleration of the earth's rotation. This replaces any
+    /// [`NormalGravity`] set with [`Shot::with_normal_gravity`]: the last
+    /// of the two calls decides the gravity model.
     #[must_use]
     pub fn with_gravity(mut self, gravity: Acceleration) -> Self {
-        self.gravity = gravity;
+        self.gravity = Gravity::Constant(gravity);
         self
+    }
+
+    /// Uses the WGS 84 normal gravity at the projectile's position instead
+    /// of a constant magnitude (see [`NormalGravity`] and the
+    /// [module documentation](self)). The direction of gravity stays −y.
+    /// This replaces a constant set with [`Shot::with_gravity`]: the last
+    /// of the two calls decides the gravity model.
+    ///
+    /// The height of the muzzle above the ellipsoid is given in the
+    /// [`NormalGravity`]; it is independent of
+    /// [`Shot::with_muzzle_altitude`], the altitude above mean sea level at
+    /// which the atmosphere is evaluated.
+    #[must_use]
+    pub fn with_normal_gravity(mut self, gravity: NormalGravity) -> Self {
+        self.gravity = Gravity::Normal(gravity);
+        self
+    }
+
+    /// The normal gravity model, if set with [`Shot::with_normal_gravity`]
+    /// (`None` when the magnitude of gravity is constant).
+    pub fn normal_gravity(&self) -> Option<NormalGravity> {
+        match self.gravity {
+            Gravity::Normal(g) => Some(g),
+            Gravity::Constant(_) => None,
+        }
+    }
+
+    /// The magnitude of gravity at the muzzle, m/s².
+    fn muzzle_gravity(&self) -> Result<f64, Error> {
+        match self.gravity {
+            Gravity::Constant(g) => Ok(g.meters_per_second_squared()),
+            Gravity::Normal(g) => g.field().magnitude(0.0, 0.0, 0.0),
+        }
     }
 
     /// Sets the integration method and its tolerances.
@@ -1306,13 +1374,15 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
                 });
             }
         }
-        let g = self.gravity.meters_per_second_squared();
-        if !(g.is_finite() && g >= 0.0) {
-            return Err(Error::InvalidParameter {
-                parameter: "gravity",
-                value: g,
-                expected: "a finite, non-negative acceleration (m/s²)",
-            });
+        if let Gravity::Constant(g) = self.gravity {
+            let g = g.meters_per_second_squared();
+            if !(g.is_finite() && g >= 0.0) {
+                return Err(Error::InvalidParameter {
+                    parameter: "gravity",
+                    value: g,
+                    expected: "a finite, non-negative acceleration (m/s²)",
+                });
+            }
         }
         match self.integrator {
             Integrator::AdaptiveRungeKutta4(tolerances) => {
@@ -1533,6 +1603,7 @@ pub(crate) fn is_domain_error(e: &Error) -> bool {
             | Error::WindHeightOutOfRange { .. }
             | Error::YawOutOfRange { .. }
             | Error::YawOfReposeTooLarge { .. }
+            | Error::GravityHeightOutOfRange { .. }
     )
 }
 
@@ -1608,6 +1679,8 @@ struct Solver<'s, D, A, W> {
     /// The largest |x⃗·x⃗ − 1| over the accepted states so far.
     #[cfg(feature = "six-dof")]
     axis_length_error: f64,
+    /// The gravity model.
+    gravity: SolverGravity,
     steps: u64,
 }
 
@@ -1705,7 +1778,21 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             },
             #[cfg(feature = "six-dof")]
             axis_length_error: 0.0,
+            gravity: match shot.gravity {
+                Gravity::Constant(g) => SolverGravity::Constant(g.meters_per_second_squared()),
+                Gravity::Normal(g) => SolverGravity::Normal(g.field()),
+            },
             steps: 0,
+        }
+    }
+
+    /// The magnitude of gravity at a state, m/s²: the constant of the shot,
+    /// or WGS 84 normal gravity at the state's position (see
+    /// [`NormalGravity`]).
+    fn gravity_at(&self, s: &State) -> Result<f64, Error> {
+        match &self.gravity {
+            SolverGravity::Constant(g) => Ok(*g),
+            SolverGravity::Normal(field) => field.magnitude(s.x, s.y, s.z),
         }
     }
 
@@ -1749,6 +1836,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
     /// position.
     fn derivative(&self, s: &State, regime: &Regime) -> Result<State, Error> {
         let air = self.air(s)?;
+        let gravity = self.gravity_at(s)?;
         let (ux, uy, uz) = self.relative_velocity(s, regime)?;
         let airspeed = libm::sqrt(ux * ux + uy * uy + uz * uz);
         let mach = airspeed / air.speed_of_sound.meters_per_second();
@@ -1766,7 +1854,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             y: s.vy,
             z: s.vz,
             vx: -k * ux,
-            vy: -k * uy - self.shot.gravity.meters_per_second_squared(),
+            vy: -k * uy - gravity,
             vz: -k * uz,
             spin: 0.0,
             #[cfg(feature = "six-dof")]
@@ -1790,7 +1878,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 s.spin,
             )?;
         }
-        if let Some(repose) = self.repose(s, regime, &air, [ux, uy, uz], mach)? {
+        if let Some(repose) = self.repose(s, regime, &air, [ux, uy, uz], mach, gravity)? {
             // McCoy (9.59): the lift, Magnus force and yaw drag due to the
             // yaw of repose, added to the point-mass terms.
             rate.vx += repose.acceleration[0];
@@ -1823,7 +1911,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
 
     /// The yaw of repose at a state, with the modified point-mass model
     /// (see [`modified`]); `None` with the point-mass model or where it
-    /// does not exist.
+    /// does not exist. `gravity` is the magnitude of gravity at the state,
+    /// m/s².
     fn repose(
         &self,
         s: &State,
@@ -1831,6 +1920,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         air: &Air,
         air_velocity: [f64; 3],
         mach: f64,
+        gravity: f64,
     ) -> Result<Option<modified::Repose>, Error> {
         let Some((spin, variant)) = self.modified else {
             return Ok(None);
@@ -1838,7 +1928,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         // G⃗ = g⃗ + Λ⃗ + Ω⃗ × v⃗ − dW⃗/dt: the non-aerodynamic part of the
         // inertial turning of v⃗ (see [`modified`]), and the inertial spin
         // p + Ω⃗·i of the gyroscopic term.
-        let mut forcing = [0.0, -self.shot.gravity.meters_per_second_squared(), 0.0];
+        let mut forcing = [0.0, -gravity, 0.0];
         let mut gyroscopic_spin = s.spin;
         if let Some([ox, oy, oz]) = self.rotation {
             forcing[0] += -2.0 * (oy * s.vz - oz * s.vy);
@@ -1923,7 +2013,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             [ux, uy, uz]
         };
         let (yaw_of_repose, yaw_of_repose_vertical, yaw_of_repose_horizontal) =
-            match self.repose(s, regime, &air, air_velocity, mach)? {
+            match self.repose(s, regime, &air, air_velocity, mach, self.gravity_at(s)?)? {
                 Some(repose) => repose_angles(&repose.yaw, &air_velocity),
                 None => (None, None, None),
             };

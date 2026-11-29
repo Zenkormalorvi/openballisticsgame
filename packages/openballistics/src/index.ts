@@ -157,8 +157,9 @@ function call<T>(f: () => unknown): T {
  * *Modern Exterior Ballistics*, Ch. 8, §8.2 (drag, gravity and wind in
  * three dimensions, at any elevation), integrated with fourth-order
  * Runge–Kutta. Each requested range is landed on exactly, not
- * interpolated. The model uses a flat earth with constant gravity; the
- * Coriolis acceleration of the rotating earth, the spin rate and stability
+ * interpolated. The model uses a flat earth with constant gravity by
+ * default, or WGS 84 normal gravity at the projectile's position with
+ * `normalGravity`; the Coriolis acceleration of the rotating earth, the spin rate and stability
  * factors, and the aerodynamic jump are added when the shot asks for them.
  *
  * @param shot - The shot.
@@ -269,6 +270,23 @@ export function dragCoefficient(drag: DragModel, mach: number): number {
  */
 export function airAt(atmosphere: Atmosphere, altitude: number): Air {
   return call(() => wasm.airAt(atmosphere, altitude));
+}
+
+/**
+ * The magnitude of WGS 84 normal gravity at a point (NIMA TR8350.2, 3rd ed.
+ * with Amendment 1, (4-5)–(4-15)), including the centrifugal acceleration
+ * of the earth's rotation.
+ *
+ * @param latitude - Geodetic latitude, rad (−π/2 to π/2).
+ * @param ellipsoidalHeight - Height above the WGS 84 ellipsoid, m (−1000
+ *   to 100000); not the altitude above mean sea level.
+ * @returns Normal gravity, m/s².
+ * @throws {@link OutOfRangeError} (kind `GravityHeightOutOfRange`) outside
+ *   the valid heights, {@link InvalidInputError} for a non-finite input
+ *   or a latitude beyond ±π/2.
+ */
+export function normalGravity(latitude: number, ellipsoidalHeight: number): number {
+  return call(() => wasm.normalGravity(latitude, ellipsoidalHeight));
 }
 
 /**
