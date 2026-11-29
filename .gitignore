@@ -1,0 +1,28 @@
+# Internal working files (never committed)
+CLAUDE.md
+docs/internal/
+docs/superpowers/
+docs/plans/
+docs/specs/
+.claude/
+
+# Secrets
+.env
+.env*
+*.pem
+*.key
+credentials*
+
+# Build output
+target/
+pkg/
+node_modules/
+dist/
+
+# Editor and OS artifacts
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

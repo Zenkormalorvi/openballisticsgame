@@ -1,0 +1,17 @@
+[package]
+name = "openballistics"
+description = "Exterior ballistics solver library for small arms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["ballistics", "trajectory", "physics", "simulation", "no_std"]
+categories = ["science", "simulation", "no-std"]
+
+[features]
+default = ["std"]
+std = []
+
+[lints]
+workspace = true
