@@ -11,7 +11,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+extern crate alloc;
+
+pub mod drag;
+mod error;
 pub mod units;
+
+pub use error::Error;
 
 /// The version of this library, as declared in its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

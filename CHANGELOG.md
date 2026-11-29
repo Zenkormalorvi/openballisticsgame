@@ -13,3 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   milliradians and NATO mils), temperature, pressure, density, acceleration
   and areal density types that store SI values and convert exactly to
   customary units.
+- `drag` module: the `DragModel` trait, `ConstantDrag`, and `DragTable` for
+  tabulated C_D-versus-Mach curves with shape-preserving monotone cubic
+  (default) or linear interpolation. Tables are validated and never
+  extrapolated.
+- `Error` type for fallible operations.
