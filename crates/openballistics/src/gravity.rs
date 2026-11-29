@@ -80,8 +80,9 @@ const GRAVITATIONAL_CONSTANT_M3_S2: f64 = 3_986_004.418e8;
 
 /// Number of terms kept in the series for q and q′. With t = E/u ≤ 0.083
 /// (u at least the semi-minor axis of the ellipsoid through the lowest
-/// valid point) the first omitted term is below t²⁰ ≈ 2.4 × 10⁻²² of the
-/// first, far below the rounding of `f64`.
+/// valid point) the first omitted term (n = 13) is t²⁴ c₁₃/c₁ ≈ 10⁻²⁶ of
+/// the first, with c_n the coefficient of the n-th term (c₁₃/c₁ ≈ 0.23
+/// for q, 0.026 for q′), far below the rounding of `f64`.
 const SERIES_TERMS: u32 = 12;
 
 /// The WGS 84 ellipsoid: the defining parameters and the derived constants
@@ -366,11 +367,17 @@ pub fn normal_gravity(latitude: Angle, ellipsoidal_height: Length) -> Result<Acc
 /// offset along these unit vectors, and the magnitude is that of (4-5),
 /// (4-6) there; no approximation is made in placing the point.
 ///
-/// The direction of gravity stays along −Y, the vertical at the muzzle, as
-/// in the flat-earth frame of every trajectory model of this library. The
-/// true direction turns away from it by the angle subtended at the centre
-/// of the earth, about 1.6 × 10⁻⁴ rad per kilometre of horizontal distance;
-/// that turning is not modelled.
+/// The direction of gravity stays along −Y, the geodetic vertical at the
+/// muzzle, as in the flat-earth frame of every trajectory model of this
+/// library; only the magnitude varies. The true direction of normal
+/// gravity departs from −Y in two ways, neither modelled: (i) it turns
+/// with the earth's curvature by the angle subtended at the centre of the
+/// earth, about 1.6 × 10⁻⁴ rad per kilometre of horizontal distance; (ii)
+/// above the ellipsoid normal gravity is not parallel to the geodetic
+/// normal (the plumb line is curved): the angle between them, |γ_φ|/|γ|
+/// from TR8350.2 (4-16), (4-23), grows about linearly with height, by
+/// about 8.3 × 10⁻⁷ rad per kilometre at 45° latitude (2.9 × 10⁻⁷ at 10°
+/// and 80°), so it is not zero even at a muzzle above the ellipsoid.
 ///
 /// Every point evaluated must lie between
 /// [`MIN_ELLIPSOIDAL_HEIGHT`](Self::MIN_ELLIPSOIDAL_HEIGHT) and

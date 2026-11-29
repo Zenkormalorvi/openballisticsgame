@@ -6,6 +6,10 @@
 // 3rd ed. with Amendment 1, Table 3.4 (γ_e = 9.7803253359 m/s² on the
 // equator) and its Somigliana formula (4-1) with the printed γ_e,
 // k = 0.00193185265241 (Table 3.4) and e² = 6.69437999014e-3 (Table 3.3).
+// Somigliana's formula is exact on the ellipsoid; the printed constants
+// differ from those of the closed form by their rounding: γ_e by 4.0e-13
+// relative, k by 4.8e-14, e² by 1.3e-16, together under 4.5e-13 relative
+// in γ, so 1e-12 is allowed.
 
 import { beforeAll, describe, expect, it } from "vitest";
 import { init, normalGravity } from "../src/index.js";
@@ -26,7 +30,7 @@ describe("normal gravity", () => {
       const s2 = Math.sin((degrees * Math.PI) / 180) ** 2;
       const expected = (GAMMA_E * (1 + K * s2)) / Math.sqrt(1 - E2 * s2);
       const actual = normalGravity((degrees * Math.PI) / 180, 0);
-      expect(Math.abs(actual - expected) / expected).toBeLessThanOrEqual(1e-10);
+      expect(Math.abs(actual - expected) / expected).toBeLessThanOrEqual(1e-12);
     }
   });
 

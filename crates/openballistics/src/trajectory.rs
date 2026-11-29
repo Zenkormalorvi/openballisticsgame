@@ -29,6 +29,12 @@
 //! Gravity acts along −y. This is the flat-earth frame of McCoy's
 //! point-mass model: the curvature of the earth and the change in the
 //! direction of gravity along the path are not included in this model.
+//! The atmosphere is evaluated at the muzzle altitude plus y, the height
+//! above the muzzle's horizontal plane. With normal gravity the height
+//! used for gravity is the true height above the ellipsoid, which includes
+//! the earth's curvature (about x²/2R, 0.31 m at 2 km), but the
+//! atmosphere is not: at 2 km the air density is then taken about
+//! 3 × 10⁻⁵ relative too high.
 //!
 //! # Gravity
 //!

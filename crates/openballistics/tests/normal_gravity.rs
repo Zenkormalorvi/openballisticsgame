@@ -60,11 +60,18 @@ fn somigliana(lat_deg: f64) -> f64 {
 
 #[test]
 fn equals_somigliana_on_the_ellipsoid() {
-    // The printed k exceeds bγ_p/(aγ_e) − 1 by about 6e-12 (the rounding of
-    // the printed γ_e, γ_p), so agreement to 1e-10 is expected.
+    // The formula is exact on the ellipsoid (TR8350.2 p. 4-3: (4-4) equals
+    // (4-1) at h = 0); the only difference is the rounding of the printed
+    // constants. The printed γ_e is 9.7803253359 against 9.78032533590389
+    // from the closed form at u = b, β = 0 (4.0e-13 relative); the printed k
+    // differs from bγ_p/(aγ_e) − 1 with the unrounded γ_e, γ_p
+    // (0.00193185265245832) by 4.8e-14, which changes γ by at most that
+    // (relative, at the poles); the printed e² differs from f(2 − f) by
+    // 1.3e-16, changing γ by under 1e-16. The sum is 4.5e-13; with f64
+    // rounding, 1e-12 is allowed.
     for lat in [0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0, -45.0] {
         let got = g(lat, 0.0);
-        assert!(rel(got, somigliana(lat)) <= 1e-10, "{lat}°: {got}");
+        assert!(rel(got, somigliana(lat)) <= 1e-12, "{lat}°: {got}");
     }
 }
 
@@ -89,17 +96,22 @@ fn agrees_with_the_taylor_series_near_the_surface() {
     // TR8350.2 (4-3): γ_h = γ [1 − (2/a)(1 + f + m − 2f sin²φ) h + (3/a²) h²],
     // with γ from Somigliana (4-1) and the printed m (Table 3.4).
     //
-    // Bound on what (4-3) leaves out. Its coefficients are those of a
-    // sphere plus the corrections of first order in the small parameters
-    // f and m (≈ 0.0034 each); so (i) the coefficient of h is in error at
-    // second order, taken as (f + m)² times the leading 2/a; (ii) the
-    // coefficient of h² lacks its first-order corrections, taken as
-    // (f + m) times the leading 3/a²; (iii) the cubic term is omitted,
-    // whose spherical value (from γ ∝ (a + h)⁻²) is −4(h/a)³. The bound is
-    // the sum of these with unit coefficients:
-    // |Δγ|/γ ≤ (f + m)² 2|h|/a + 3(f + m)(h/a)² + 4|h/a|³
-    // (about 3e-8 at 2 km, where the linear term itself is 6e-4). It must
-    // also cover the 1e-10 difference of the Somigliana base value.
+    // Bound on what (4-3) leaves out. This is an order-of-magnitude
+    // estimate, not a derivation of the next coefficients. (4-3) keeps the
+    // spherical coefficients and their corrections of first order in the
+    // small parameters f and m (≈ 0.0034 each), so we estimate the errors
+    // as: (i) in the coefficient of h, (f + m)² (4.6e-5) times the leading
+    // 2/a; (ii) in the coefficient of h², (f + m) times the leading 3/a²;
+    // (iii) the omitted cubic term at its spherical value (from
+    // γ ∝ (a + h)⁻²), 4(h/a)³. Bound:
+    // |Δγ|/γ ≤ (f + m)² 2|h|/a + 3(f + m)(h/a)² + 4|h/a|³ (about 3e-8 at
+    // 2 km, where the linear term itself is 6e-4), plus 2e-10 for the base
+    // value. Measured margin: the departure is dominated by (i) and is
+    // largest at the equator, where the exact free-air gradient (a centred
+    // difference of the closed form) is −3.0877977e-6 s⁻² against
+    // −3.0876906e-6 s⁻² from (4-3), a relative error of 3.47e-5 against
+    // the 4.63e-5 assumed; over 1° steps of latitude and 100 m steps of h
+    // the departure stays below 0.8 of (i) + (iii).
     let f = 1.0 / INVERSE_F;
     let m = M_PRINTED;
     for lat_step in 0..=36 {
@@ -198,6 +210,15 @@ fn magnitude_equals_the_exact_route_of_the_report() {
     // λ terms of R₁ and R₂. The report states |γ_h − |γ_total|| < 1 μgal
     // (1e-8 m/s²) for heights up to 20 km (p. 4-6) and that γ_φ = 0 on the
     // ellipsoid.
+    //
+    // What this verifies: R₁ R₂ is orthonormal, so |γ_total| equals
+    // √(γ_u² + γ_β²) of this test's own coding of (4-5)–(4-13), and the
+    // first assertion checks the library's coding of the same equations
+    // (and its placement of the point by (4-14), (4-15)) against an
+    // independent re-coding of them, with independent q, q′ sums; it is not
+    // an independent physical check of (4-5), (4-6), which the Somigliana,
+    // printed-value and Taylor-series tests provide. The γ_h, γ_φ and γ_λ
+    // assertions check the report's statements about the components.
     let lon = 37f64.to_radians();
     for lat_deg in [-80.0, -45.0, -10.0, 0.0, 5.0, 30.0, 52.0, 70.0, 89.0] {
         for h in [-1000.0, 0.0, 1500.0, 8000.0, 20_000.0, 60_000.0, 100_000.0] {
@@ -352,6 +373,16 @@ fn north_and_south_offsets_move_the_latitude_oppositely() {
         // Crossrange to the right with AZ = 0 is east as well.
         let right = at(&field(40.0, 300.0, 0.0), 0.0, 0.0, x);
         assert!(rel(right, east) < 1e-14);
+        // Facing east (AZ = 90°) the right is south, as is downrange with
+        // AZ = 180°; facing west (AZ = 270°) the right is north, as is
+        // downrange with AZ = 0 (north = X cos AZ − Z sin AZ).
+        let downrange_north = at(&field(40.0, 300.0, 0.0), x, 0.0, 0.0);
+        let downrange_south = at(&field(40.0, 300.0, 180.0), x, 0.0, 0.0);
+        let right_of_east = at(&field(40.0, 300.0, 90.0), 0.0, 0.0, x);
+        assert!(rel(right_of_east, downrange_south) < 1e-14);
+        assert!(rel(right_of_east, downrange_north) > 1e-9);
+        let right_of_west = at(&field(40.0, 300.0, 270.0), 0.0, 0.0, x);
+        assert!(rel(right_of_west, downrange_north) < 1e-14);
     }
     // The size of the north–south difference: (dγ/dφ)(2X/M) with M the
     // meridian radius of curvature, to first order; checked against a
@@ -409,7 +440,7 @@ fn vacuum_drop_follows_the_free_air_gradient() {
     // Flat fire in a vacuum at the equator toward the east (φ₀ = 0,
     // AZ = 90°, h₀ = 0). Points (x, y) of the trajectory frame lie in the
     // equatorial plane at height h = √((a + y)² + x²) − a ≈ y + x²/(2a).
-    // (4-3) at φ = 0 gives γ(h) = γ_e (1 − G' h + …) with the free-air
+    // (4-3) at φ = 0 gives γ(h) = γ_e − G h + … with the free-air
     // gradient G = γ_e (2/a)(1 + f + m). With x = V t and
     // y'' = −γ_e + G (y + x²/(2a)), the zeroth-order path is
     // y₀ = −γ_e t²/2 and the first-order correction solves
@@ -418,12 +449,17 @@ fn vacuum_drop_follows_the_free_air_gradient() {
     // y₁ = G t⁴ (V²/a − γ_e)/24.
     //
     // The difference between this shot and the same shot with constant
-    // gravity equal to the muzzle value γ_e is y₁. Neglected: (i) G y₁ in
-    // the forcing (relative G t²/30 ≈ 1e-6 of y₁); (ii) the h² term of
-    // (4-3), 3γ_e(h/a)² ≤ 1e-9 m/s² here, which moves y by under 1e-8 m;
-    // (iii) the second-order error of the gradient in (4-3), (f + m)² ≈
-    // 5e-5 of y₁ (see the Taylor-series test); (iv) the x⁴/(8a³) term of
-    // the height, under 1e-8 m. Tolerance: 1e-4 |y₁| + 1e-8 m.
+    // gravity equal to the muzzle value γ_e is y₁. Neglected, each within
+    // the relative part of the tolerance: (i) G y₁ in the forcing
+    // (relative G t²/30 ≈ 1e-6 of y₁); (ii) the h² term of (4-3),
+    // 3γ_e(h/a)² with h ≈ −γ_e t²/2, whose effect on y is
+    // 3γ_e³ t⁶/(120 a²) ≈ 1.4e-10 m at t = 2.5 s (3e-6 of y₁) and 1e-14 m at
+    // the first range; (iii) the error of the gradient in (4-3), 3.5e-5 of
+    // y₁ (see the Taylor-series test); (iv) the x⁴/(8a³) term of the
+    // height, under 1e-8 m of height and so under 1e-14 m of y. Tolerance:
+    // 1e-4 |y₁| + 1e-10 m (|y₁| is 1.2e-8 m at the first range; the
+    // integration error of the difference at the tight tolerance is a few
+    // 1e-12 m).
     let f = 1.0 / INVERSE_F;
     let big_g = GAMMA_E * 2.0 / A * (1.0 + f + M_PRINTED);
     let v0 = 800.0;
@@ -441,7 +477,7 @@ fn vacuum_drop_follows_the_free_air_gradient() {
         let y1 = big_g * t.powi(4) * (v0 * v0 / A - GAMMA_E) / 24.0;
         let difference = p.height.meters() - q.height.meters();
         assert!(
-            (difference - y1).abs() <= 1e-4 * y1.abs() + 1e-8,
+            (difference - y1).abs() <= 1e-4 * y1.abs() + 1e-10,
             "at {} m: {difference} vs {y1}",
             p.range.meters()
         );

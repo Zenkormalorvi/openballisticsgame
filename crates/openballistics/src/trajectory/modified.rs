@@ -125,8 +125,11 @@ pub enum Model {
     /// yaw cycle), the result is [`Error::InvalidParameter`].
     ///
     /// The model is that of a rigid body of revolution with constant mass
-    /// and inertia, without rocket or fin-cant terms. Gravity is constant
-    /// along −y in the flat-earth frame of the other models (the book's
+    /// and inertia, without rocket or fin-cant terms. Gravity acts along −y
+    /// in the flat-earth frame of the other models, with the shot's
+    /// constant magnitude or, with
+    /// [`Shot::with_normal_gravity`](crate::trajectory::Shot::with_normal_gravity),
+    /// the WGS 84 normal gravity at the projectile's position (the book's
     /// spherical-earth approximations (9.17)–(9.18) are not used). Its
     /// validity is that of the coefficient data: the yaw-dependent tables
     /// are not extrapolated beyond their angles.

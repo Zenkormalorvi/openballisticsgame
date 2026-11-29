@@ -441,7 +441,11 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   motor, and does not accept velocity-banded ballistic coefficients.
   The earth is flat in all models: gravity acts along the vertical at the
   muzzle, whose direction differs from the true local vertical by about
-  1.6 × 10⁻⁴ rad per kilometre of horizontal distance. Normal gravity is
+  1.6 × 10⁻⁴ rad per kilometre of horizontal distance; above the
+  ellipsoid normal gravity is also inclined to the geodetic normal by
+  about 8 × 10⁻⁷ rad per kilometre of height at mid-latitudes, which is not
+  modelled either. The atmosphere is evaluated at the height above the
+  muzzle's horizontal plane, without the earth's curvature. Normal gravity is
   that of the WGS 84 ellipsoid, without the anomalies of the real earth's
   field.
 - Stability factors and the aerodynamic jump come from the linearized
