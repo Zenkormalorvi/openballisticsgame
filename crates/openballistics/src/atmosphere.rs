@@ -1105,7 +1105,8 @@ mod tests {
         // printed pressures are truncated, so the computed pressure must lie
         // between the printed value and one unit in its last digit above it.
         // (Z, T, P, unit of last P digit, ρ, unit of last ρ digit, C_s)
-        let rows: [(f64, f64, f64, f64, f64, f64, f64); 13] = [
+        let rows: [(f64, f64, f64, f64, f64, f64, f64); 18] = [
+            (-1000.0, 294.651, 1139.3, 0.1, 1.3470, 1e-4, 344.11),
             (0.0, 288.150, 1013.25, 0.01, 1.2250, 1e-4, 340.29),
             (500.0, 284.900, 954.61, 0.01, 1.1673, 1e-4, 338.37),
             (1000.0, 281.651, 898.76, 0.01, 1.1117, 1e-4, 336.43),
@@ -1119,6 +1120,10 @@ mod tests {
             (25_000.0, 221.552, 25.492, 0.001, 0.040_084, 1e-6, 298.39),
             (32_000.0, 228.490, 8.8906, 0.0001, 0.013_555, 1e-6, 303.02),
             (47_000.0, 269.684, 1.1585, 0.0001, 0.001_496_5, 1e-7, 329.21),
+            (51_000.0, 270.650, 0.704_58, 1e-5, 9.0690e-4, 1e-8, 329.80),
+            (60_000.0, 247.021, 0.219_58, 1e-5, 3.0968e-4, 1e-8, 315.07),
+            (71_000.0, 216.846, 0.044_795, 1e-6, 7.1966e-5, 1e-9, 295.20),
+            (80_000.0, 198.639, 0.010_524, 1e-6, 1.8458e-5, 1e-9, 282.54),
         ];
         let atmosphere = StandardAtmosphere::new();
         for (z, t, p_mb, p_unit, rho, rho_unit, cs) in rows {
@@ -1128,9 +1133,14 @@ mod tests {
                 "T at {z}"
             );
             let rho_c = air.density.kilograms_per_cubic_meter();
-            // Rounded: within half a unit of the last printed digit.
+            // Rounded: within half a unit of the last printed digit. Above
+            // 50 km the printed density can disagree by up to one unit with
+            // the standard's own eq. (42) applied to its own printed P and T
+            // (at 71 km: P M₀/(R* T) = 7.19651e-5 from the printed P, T,
+            // printed ρ 7.1966e-5), so one unit is allowed there.
+            let allowed = if z > 50_000.0 { 1.0 } else { 0.5 };
             assert!(
-                (rho_c - rho).abs() <= 0.5 * rho_unit + 1e-12,
+                (rho_c - rho).abs() <= allowed * rho_unit + 1e-12,
                 "rho at {z}: {rho_c}"
             );
             assert!(
