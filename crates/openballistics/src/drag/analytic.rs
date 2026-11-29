@@ -32,7 +32,9 @@ use crate::units::{Density, Velocity};
 
 use super::DragModel;
 
-/// Reference speed of sound a_s of the Army Standard Metro atmosphere, ft/s
+/// Reference speed of sound a_s of the Army Standard Metro atmosphere, ft/s,
+/// as printed by Miller (the atmosphere module computes 1120.2692 ft/s from
+/// McCoy (8.13); the difference is 7e-7 relative)
 /// (D. G. Miller, *Ballistics Tables for Spheres 7.5 to 25 mm (0.3 to 1 in.)
 /// in Diameter*, UCRL-52755, Lawrence Livermore Laboratory, 1979, p. 6).
 /// Mach number M = v / a_s (Miller, eq. (1)).
@@ -40,7 +42,9 @@ const REFERENCE_SPEED_OF_SOUND_FPS: f64 = 1120.27;
 
 /// Air density ρ₀ of the Army Standard Metro atmosphere, lb/ft³ (Miller,
 /// UCRL-52755, p. 6: 15 °C, 750 torr, 78 % relative humidity,
-/// 0.075126 lb/ft³ = 1.2034 kg/m³).
+/// 0.075126 lb/ft³ = 1.2034 kg/m³). Not the atmosphere module's
+/// `METRO_DENSITY_LB_PER_FT3` (McCoy (8.16), 0.0751265): this is the
+/// defining constant of the drag functions here; the two differ by 6.7e-6.
 const STANDARD_DENSITY_LB_PER_FT3: f64 = 0.075126;
 
 /// K = 8·144 / (π ρ₀) in the units above (Miller, UCRL-52755, eq. (19)).
@@ -134,14 +138,30 @@ const INGALLS_MAX_FPS: f64 = 3600.0;
 ///
 /// # Model-defining constants
 ///
-/// The circular states no standard air density. The density
+/// The circular states no standard air density, and the choice is not
+/// settled by the sources. This library uses the density
 /// ρ₀ = 0.075126 lb/ft³ ([`IngallsDrag::standard_density`]) and the speed
 /// of sound a_s = 1120.27 ft/s ([`IngallsDrag::reference_speed_of_sound`])
-/// of the Army Standard Metro atmosphere (D. G. Miller, UCRL-52755, 1979,
-/// p. 6, which identifies it with the atmosphere of the Ingalls tables) are
-/// used. With them the function reproduces the "Ingalls" column of
-/// R. L. McCoy, *Modern Exterior Ballistics*, Table 6.1, at every Mach
-/// number up to 3.0 to its printed three decimals.
+/// of the Army Standard Metro atmosphere as printed by D. G. Miller
+/// (UCRL-52755, 1979, p. 6), who identifies that atmosphere with the one of
+/// the Ingalls tables. The same report (p. 14) also gives 0.075283 lb/ft³
+/// as "the Ingalls standard density"; with that value the function would
+/// miss the "Ingalls" column of R. L. McCoy, *Modern Exterior Ballistics*,
+/// Table 6.1, by up to 0.0016 (at 16 of its 20 rows up to Mach 3.0). With
+/// the Standard Metro values it reproduces every one of those 20 rows to
+/// the printed three decimals. Table 6.1 is consistent with Standard Metro
+/// rather than determining it: it confines ρ₀ to about 0.07511 to
+/// 0.07513 lb/ft³ (with a_s = 1120.27 ft/s) and a_s to about 1120.0 to
+/// 1120.3 ft/s (with ρ₀ = 0.075126). The tests that integrate the law into
+/// the published Ingalls Table I cannot detect ρ₀, which cancels there.
+///
+/// These are Miller's printed values, the definition of this function.
+/// [`ArmyStandardMetro::standard`](crate::atmosphere::ArmyStandardMetro::standard)
+/// uses McCoy's 0.0751265 lb/ft³ and 49.19 √518.67 = 1120.2692 ft/s
+/// instead. In that atmosphere at its standard point the retardation is
+/// therefore (0.0751265/0.075126) = 1 + 6.7 × 10⁻⁶ times the law's, and the
+/// Mach number maps to a velocity 7 × 10⁻⁷ lower: both under 1 × 10⁻⁵ in
+/// drag.
 ///
 /// # Valid range
 ///
@@ -157,12 +177,22 @@ const INGALLS_MAX_FPS: f64 = 3600.0;
 /// adjacent zones disagree there by 0.08 % to 0.46 % (at 970 ft/s). The
 /// circular prints strict inequalities on both sides of each boundary; here
 /// a velocity exactly on a boundary belongs to the slower zone. The
-/// adaptive integrator shortens its steps where the drag jumps, so the jumps
-/// do not degrade its accuracy (tested).
+/// adaptive integrator shortens its steps where the drag jumps (about 14
+/// extra steps per boundary crossed) and keeps its error control: in the
+/// tested 1500 yd trajectory the jumps raise the default-tolerance error
+/// about threefold over a smooth curve, to 4 × 10⁻⁷ m in height, still
+/// some 10⁵ times below the effect of a 1 ft/s change in muzzle velocity.
+///
+/// # Mach similarity
 ///
 /// When used in a trajectory, the Mach number is the airspeed divided by
 /// the local speed of sound, so the law is applied in Mach similarity at any
-/// temperature, as in McCoy's Table 6.1.
+/// temperature, as McCoy's Table 6.1 tabulates it. Classical practice with
+/// the Ingalls and Siacci tables applied the law in velocity, correcting
+/// only for air density. At a temperature other than the standard one the
+/// results therefore differ from hand computations with the Ingalls tables,
+/// noticeably in the transonic region, where the drag changes fastest with
+/// velocity.
 ///
 /// # Example
 ///
@@ -313,7 +343,7 @@ const SPHERE_ZONES: [LinearZone; 10] = [
 /// Highest velocity of Miller's Table 1, ft/s.
 const SPHERE_MAX_FPS: f64 = 4481.1;
 
-/// Miller's small-sphere drag function: the drag coefficient of smooth
+/// Miller's small-sphere drag function: the drag coefficient of
 /// spheres 0.3 to 1 in. (7.5 to 25 mm) in diameter.
 ///
 /// Source: D. G. Miller, *Ballistics Tables for Spheres 7.5 to 25 mm (0.3
@@ -326,14 +356,18 @@ const SPHERE_MAX_FPS: f64 = 4481.1;
 /// essentially independent of size (Reynolds number). The Mach number is
 /// M = v / a_s with a_s = 1120.27 ft/s, the speed of sound of the Army
 /// Standard Metro atmosphere stated there
-/// ([`SmallSphereDrag::reference_speed_of_sound`]).
+/// ([`SmallSphereDrag::reference_speed_of_sound`]). As for
+/// [`IngallsDrag`], these are Miller's printed values; the
+/// [`ArmyStandardMetro`](crate::atmosphere::ArmyStandardMetro) atmosphere's
+/// 1120.2692 ft/s differs from them by 7 × 10⁻⁷, which changes C_D by less
+/// than 1 × 10⁻⁶.
 ///
 /// This is not the sphere function G_SP of R. L. McCoy, *Modern Exterior
-/// Ballistics*, Table 6.1. At the Mach numbers of that table the two agree
-/// within 0.005 at Mach 0.6, from Mach 0.95 to 1.1 and from 1.6 to 4, but
-/// differ elsewhere: by 0.036 at Mach 0.7, 0.026 at Mach 0.8, 0.025 at
-/// Mach 1.3 and 0.012 at Mach 0.5. Use this function for small spheres in the size range
-/// above.
+/// Ballistics*, Table 6.1: at the Mach numbers of that table the two
+/// differ by up to 0.036 (at Mach 0.7). They agree within 0.005 at Mach
+/// 0.6, from Mach 0.95 to 1.1 (marginally at 1.1, where the difference is
+/// −0.0049985) and from 1.6 to 4. Use this function for small spheres in
+/// the size range above.
 ///
 /// # Valid range
 ///

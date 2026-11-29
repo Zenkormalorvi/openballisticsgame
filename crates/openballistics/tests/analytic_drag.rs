@@ -580,7 +580,13 @@ fn check_convergence<D: DragModel + Clone>(
             "error {error}, effect {effect}"
         );
         // Time and speed to the level of the default relative tolerance
-        // (about 1e-8; measured up to 1.3e-9 here).
+        // (about 1e-8). Measured: Ingalls (crossing six zone jumps) up to
+        // 3.3e-9 in time and 3.2e-9 in speed, 3.7e-7 m in height; the
+        // sphere 2.5e-9, 2.2e-9 and 2.1e-8 m. The jumps do raise the error:
+        // the Ingalls law sampled every 0.01 Mach into a smooth table gives
+        // 1.1e-9, 5.8e-10 and 1.2e-7 m. The bounds below leave a margin of
+        // about 3 (2.7 for height); the decisive check, error below 1/100
+        // of the 1 ft/s effect, holds with a factor of 8e4 or more.
         assert!(rel(d.time.seconds(), r.time.seconds()) < 1e-8);
         let speed_error = (d.velocity.meters_per_second() - r.velocity.meters_per_second()).abs();
         let speed_effect = (f.velocity.meters_per_second() - r.velocity.meters_per_second()).abs();

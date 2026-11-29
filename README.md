@@ -249,12 +249,20 @@ as their public sources print them:
   Mayevski–Zaboudski retardation law R = A vⁿ of J. M. Ingalls, *Ingalls'
   Ballistic Tables*, Artillery Circular M (revised 1917), p. IV. The law is
   converted to a drag coefficient with the Army Standard Metro density
-  0.075126 lb/ft³ and speed of sound 1120.27 ft/s; with these it reproduces
-  the Ingalls column of McCoy's Table 6.1 to its printed three decimals.
-  It is defined from Mach 0 to 3600/1120.27 ≈ 3.21 and, as printed, jumps by
-  up to 0.46 % at its zone boundaries.
+  0.075126 lb/ft³ and speed of sound 1120.27 ft/s as printed in D. G.
+  Miller's UCRL-52755 (1979). The circular itself states no density, and
+  Miller's report also quotes 0.075283 lb/ft³ as the Ingalls standard
+  density; with that value the function would miss the Ingalls column of
+  McCoy's Table 6.1 by up to 0.0016. With the Standard Metro values it
+  reproduces that column to its printed three decimals at every row up to
+  Mach 3.0 (the rows at Mach 3.5 and 4.0 lie beyond 3600 ft/s and are
+  refused). It is defined from Mach 0 to 3600/1120.27 ≈ 3.21 and, as
+  printed, jumps by up to 0.46 % at its zone boundaries. It is applied in
+  Mach similarity, so at non-standard temperatures results differ from
+  classical hand computations with the Ingalls tables, which corrected for
+  density only.
 - `drag::SmallSphereDrag` (`{ kind: "smallSphere" }`): D. G. Miller's drag
-  function for smooth spheres 0.3 to 1 in. in diameter, ten linear segments
+  function for spheres 0.3 to 1 in. in diameter, ten linear segments
   C_D = a + b v (*Ballistics Tables for Spheres 7.5 to 25 mm (0.3 to 1 in.)
   in Diameter*, UCRL-52755, 1979, Table 1), from Mach 1/1120.27 to about
   4.0. It is not the same function as McCoy's sphere function G_SP.

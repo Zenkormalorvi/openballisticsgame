@@ -31,10 +31,14 @@ export type Interpolation =
  *   projectile of the Ingalls ballistic tables (J. M. Ingalls, *Ingalls'
  *   Ballistic Tables*, Artillery Circular M, revised 1917, p. IV), from its
  *   seven-zone retardation law R = A vⁿ with the Army Standard Metro density
- *   0.075126 lb/ft³ and speed of sound 1120.27 ft/s. Defined from Mach 0
- *   to 3600/1120.27 ≈ 3.2135; discontinuous by up to 0.46 % at the zone
- *   boundaries, as printed.
- * - `smallSphere`: D. G. Miller's drag function for smooth spheres 0.3 to
+ *   0.075126 lb/ft³ and speed of sound 1120.27 ft/s printed by D. G. Miller
+ *   (UCRL-52755). The circular states no density; Miller also quotes
+ *   0.075283 lb/ft³ as the Ingalls standard density, which would miss
+ *   McCoy's Table 6.1 by up to 0.0016, whereas the Standard Metro values
+ *   reproduce it to three decimals up to Mach 3.0. Applied in Mach
+ *   similarity. Defined from Mach 0 to 3600/1120.27 ≈ 3.2135;
+ *   discontinuous by up to 0.46 % at the zone boundaries, as printed.
+ * - `smallSphere`: D. G. Miller's drag function for spheres 0.3 to
  *   1 in. in diameter (UCRL-52755, 1979, Table 1), ten linear segments
  *   C_D = a + b v. Defined from Mach 1/1120.27 to 4481.1/1120.27 ≈ 4.0.
  *   Not the same function as McCoy's G_SP.

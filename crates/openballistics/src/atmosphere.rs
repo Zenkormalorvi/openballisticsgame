@@ -889,6 +889,9 @@ impl From<ArmyStandardMetro> for MetroSite {
 }
 
 /// Army Standard Metro sea-level density, 0.0751265 lb/ft³ (McCoy (8.16)).
+/// The drag functions `drag::IngallsDrag` and `drag::SmallSphereDrag` are
+/// defined with Miller's printed 0.075126 lb/ft³ and 1120.27 ft/s instead
+/// (UCRL-52755, p. 6); the densities differ by 6.7e-6 relative.
 const METRO_DENSITY_LB_PER_FT3: f64 = 0.075_126_5;
 /// Army Standard Metro standard pressure, 29.53 inHg (McCoy (8.21)).
 const METRO_PRESSURE_INHG: f64 = 29.53;
@@ -908,6 +911,14 @@ const METRO_MAX_HEIGHT_FT: f64 = 40_000.0;
 impl ArmyStandardMetro {
     /// The standard sea-level Army Standard Metro atmosphere: site at sea
     /// level, 59 °F, 29.53 inHg.
+    ///
+    /// Its density 0.0751265 lb/ft³ (McCoy (8.16)) and speed of sound
+    /// 49.19 √518.67 = 1120.2692 ft/s (McCoy (8.13)) differ slightly from
+    /// the printed values 0.075126 lb/ft³ and 1120.27 ft/s that define
+    /// [`IngallsDrag`](crate::drag::IngallsDrag) and
+    /// [`SmallSphereDrag`](crate::drag::SmallSphereDrag): with C = 1 lb/in²
+    /// the Ingalls retardation here is 1 + 6.7 × 10⁻⁶ times the circular's,
+    /// a difference under 1 × 10⁻⁵ in drag.
     #[must_use]
     pub fn standard() -> Self {
         Self {
