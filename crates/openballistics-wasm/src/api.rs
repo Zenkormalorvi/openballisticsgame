@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use openballistics::atmosphere::Atmosphere;
 use openballistics::drag::DragModel;
 use openballistics::effects::aerodynamic_jump as core_jump;
+use openballistics::estimation::estimate_drag as core_estimate_drag;
 use openballistics::gravity::normal_gravity as core_normal_gravity;
 use openballistics::stability::{LinearStability, linear_stability as core_linear_stability};
 use openballistics::trajectory::convert_ballistic_coefficient as core_convert;
@@ -21,11 +22,11 @@ use openballistics::units::{
 use crate::error::BindingError;
 use crate::input::{
     AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
-    ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
+    ProjectileGeometryInput, ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
 };
 use crate::output::{
-    AerodynamicJumpOutput, AirOutput, LeadOutput, LinearStabilityOutput, TrajectoryPointOutput,
-    ZeroSolutionOutput,
+    AerodynamicJumpOutput, AirOutput, DragEstimateOutput, LeadOutput, LinearStabilityOutput,
+    TrajectoryPointOutput, ZeroSolutionOutput,
 };
 
 /// The trajectory at distances `ranges` (m) along the line of sight.
@@ -209,4 +210,17 @@ pub fn aerodynamic_jump(
     conditions: &MuzzleConditionsInput,
 ) -> Result<AerodynamicJumpOutput, BindingError> {
     Ok(core_jump(&spin.build()?, &conditions.build())?.into())
+}
+
+/// The drag coefficient estimated from projectile geometry at each Mach
+/// number.
+///
+/// # Errors
+///
+/// Any error building the geometry or of the core function.
+pub fn estimate_drag(
+    geometry: &ProjectileGeometryInput,
+    mach_numbers: &[f64],
+) -> Result<DragEstimateOutput, BindingError> {
+    Ok((&core_estimate_drag(&geometry.build()?, mach_numbers)?).into())
 }

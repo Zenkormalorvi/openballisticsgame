@@ -123,3 +123,45 @@ fn rejects_invalid_normal_gravity() {
         serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
     assert_eq!(ok, round_trip);
 }
+
+#[test]
+fn projectile_geometry_round_trips_and_is_validated() {
+    use openballistics::estimation::{BoundaryLayer, ProjectileGeometry};
+    use openballistics::units::Length;
+
+    let plain = ProjectileGeometry::new(
+        Length::from_millimeters(7.82),
+        4.0,
+        2.0,
+        0.8,
+        BoundaryLayer::LaminarTurbulent,
+    )
+    .unwrap();
+    let full = plain
+        .with_boattail(0.6, 0.8)
+        .unwrap()
+        .with_meplat_diameter(0.1)
+        .unwrap()
+        .with_band_diameter(1.01)
+        .unwrap();
+    for geometry in [plain, full] {
+        let json = serde_json::to_string(&geometry).unwrap();
+        let back: ProjectileGeometry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, geometry);
+    }
+    let json = serde_json::to_string(&full).unwrap();
+    for (from, to) in [
+        ("\"nose_length\":2.0", "\"nose_length\":0.0"),
+        ("\"boattail_length\":0.6", "\"boattail_length\":0.0"),
+        ("\"meplat_diameter\":0.1", "\"meplat_diameter\":1.0"),
+        ("\"band_diameter\":1.01", "\"band_diameter\":0.5"),
+        ("\"headshape\":0.8", "\"headshape\":1.5"),
+    ] {
+        assert!(json.contains(from), "{json}");
+        let bad = json.replace(from, to);
+        assert!(
+            serde_json::from_str::<ProjectileGeometry>(&bad).is_err(),
+            "{bad}"
+        );
+    }
+}

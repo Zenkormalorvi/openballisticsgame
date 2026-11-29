@@ -20,6 +20,7 @@ use openballistics::atmosphere::{
 };
 use openballistics::drag::{ConstantDrag, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions};
+use openballistics::estimation::{BoundaryLayer, ProjectileGeometry};
 use openballistics::gravity::NormalGravity;
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, SpinProperties, StabilityParameters, Twist,
@@ -1285,4 +1286,83 @@ impl MuzzleVelocityInput {
 /// Formats a deserialization error for [`BindingError::InvalidInput`].
 pub fn describe(what: &str, error: &impl core::fmt::Display) -> BindingError {
     invalid(format!("{what}: {error}"))
+}
+
+/// The boundary-layer assumption of the drag estimator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BoundaryLayerInput {
+    /// Laminar on the nose, turbulent on the afterbody.
+    LaminarTurbulent,
+    /// Turbulent over the whole body.
+    TurbulentTurbulent,
+}
+
+/// Projectile geometry for the drag estimator. The reference diameter is in
+/// metres; every other length is in calibres.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectileGeometryInput {
+    /// Reference diameter, m.
+    pub reference_diameter: f64,
+    /// Total length, calibres.
+    pub total_length: f64,
+    /// Nose length, calibres.
+    pub nose_length: f64,
+    /// Headshape parameter R_T/R.
+    pub headshape: f64,
+    /// Boundary-layer assumption.
+    pub boundary_layer: BoundaryLayerInput,
+    /// Boattail length, calibres (with `baseDiameter`).
+    #[serde(default)]
+    pub boattail_length: Option<f64>,
+    /// Base diameter, calibres (with `boattailLength`).
+    #[serde(default)]
+    pub base_diameter: Option<f64>,
+    /// Meplat diameter, calibres.
+    #[serde(default)]
+    pub meplat_diameter: Option<f64>,
+    /// Rotating-band diameter, calibres.
+    #[serde(default)]
+    pub band_diameter: Option<f64>,
+}
+
+impl ProjectileGeometryInput {
+    /// Builds the core value.
+    ///
+    /// # Errors
+    ///
+    /// [`BindingError::InvalidInput`] if only one of `boattailLength` and
+    /// `baseDiameter` is given; any error of the core constructors.
+    pub fn build(&self) -> Result<ProjectileGeometry, BindingError> {
+        let boundary_layer = match self.boundary_layer {
+            BoundaryLayerInput::LaminarTurbulent => BoundaryLayer::LaminarTurbulent,
+            BoundaryLayerInput::TurbulentTurbulent => BoundaryLayer::TurbulentTurbulent,
+        };
+        let mut geometry = ProjectileGeometry::new(
+            Length::from_meters(self.reference_diameter),
+            self.total_length,
+            self.nose_length,
+            self.headshape,
+            boundary_layer,
+        )?;
+        match (self.boattail_length, self.base_diameter) {
+            (Some(length), Some(diameter)) => {
+                geometry = geometry.with_boattail(length, diameter)?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(invalid(
+                    "geometry: give both `boattailLength` and `baseDiameter`, or neither",
+                ));
+            }
+        }
+        if let Some(d) = self.meplat_diameter {
+            geometry = geometry.with_meplat_diameter(d)?;
+        }
+        if let Some(d) = self.band_diameter {
+            geometry = geometry.with_band_diameter(d)?;
+        }
+        Ok(geometry)
+    }
 }

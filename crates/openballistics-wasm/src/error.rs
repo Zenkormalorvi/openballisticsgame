@@ -173,6 +173,13 @@ impl From<&BindingError> for ErrorObject {
                 max: Some(max),
                 ..base
             },
+            Error::DragEstimateMachUnverified { mach, min, max } => Self {
+                kind: "DragEstimateMachUnverified",
+                mach: Some(mach),
+                min: Some(min),
+                max: Some(max),
+                ..base
+            },
             Error::AltitudeOutOfRange {
                 altitude_m,
                 min_m,

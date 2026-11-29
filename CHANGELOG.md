@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every trajectory model. `Error::GravityHeightOutOfRange` for heights
   outside −1 km to 100 km. The JavaScript package adds `normalGravity`, the
   shot field `normalGravity` and the error kind `GravityHeightOutOfRange`.
+- `estimation` module: `estimate_drag` estimates the zero-yaw drag
+  coefficient and its components from a `ProjectileGeometry`, by McCoy's
+  MC DRAG method (BRL Technical Report ARBRL-TR-02293), returning a
+  `DragEstimate` with `DragComponents`, `DragEstimateWarning`s and
+  `drag_table` for use in a trajectory; `REPORT_MACH_NUMBERS`;
+  `Error::DragEstimateMachUnverified` for Mach numbers in the band just
+  above Mach 1 where the method's head drag could not be verified. The
+  JavaScript package adds `estimateDrag`, `REPORT_MACH_NUMBERS` and the
+  error kind `DragEstimateMachUnverified`.
 
 ## [0.3.0] - 2026-11-29
 

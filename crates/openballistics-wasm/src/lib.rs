@@ -40,7 +40,8 @@ use crate::analysis::{AnalysisInput, ConfigurationInput, TruingInput, VelocityAt
 use crate::error::{BindingError, ErrorObject};
 use crate::input::{
     AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
-    ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput, describe,
+    ProjectileGeometryInput, ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
+    describe,
 };
 use crate::value::Value;
 
@@ -170,6 +171,19 @@ pub fn air_at_js(atmosphere: JsValue, altitude: f64) -> Result<JsValue, JsValue>
 #[wasm_bindgen(js_name = normalGravity)]
 pub fn normal_gravity_js(latitude: f64, ellipsoidal_height: f64) -> Result<JsValue, JsValue> {
     to_js(api::normal_gravity(latitude, ellipsoidal_height))
+}
+
+/// The drag coefficient estimated from projectile geometry at the given
+/// Mach numbers. See `openballistics::estimation::estimate_drag`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = estimateDrag)]
+pub fn estimate_drag_js(geometry: JsValue, mach_numbers: JsValue) -> Result<JsValue, JsValue> {
+    let geometry: ProjectileGeometryInput = from_js("geometry", geometry)?;
+    let mach_numbers: alloc::vec::Vec<f64> = from_js("machNumbers", mach_numbers)?;
+    to_js(api::estimate_drag(&geometry, &mach_numbers))
 }
 
 /// The muzzle velocity (m/s) at a propellant temperature (K).

@@ -216,6 +216,18 @@ pub enum Error {
         /// Highest valid height, in metres.
         max_m: f64,
     },
+    /// The drag estimator ([`crate::estimation::estimate_drag`]) was asked
+    /// for a Mach number in the band just above Mach 1 where its supersonic
+    /// head drag could not be verified against the published method, so it
+    /// is not estimated there.
+    DragEstimateMachUnverified {
+        /// The requested Mach number.
+        mach: f64,
+        /// Lower end of the excluded open interval.
+        min: f64,
+        /// Upper end of the excluded open interval.
+        max: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -244,6 +256,10 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "altitude {altitude_m} m is outside the atmosphere model's valid range [{min_m} m, {max_m} m]"
+            ),
+            Self::DragEstimateMachUnverified { mach, min, max } => write!(
+                f,
+                "Mach number {mach} lies in the band ({min}, {max}) where the drag estimator's supersonic head drag could not be verified; choose Mach numbers outside it"
             ),
             Self::GravityHeightOutOfRange {
                 height_m,

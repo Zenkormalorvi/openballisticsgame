@@ -4,8 +4,11 @@
 
 //! Result objects returned to JavaScript, in SI units.
 
+use alloc::vec::Vec;
 use openballistics::atmosphere::Air;
+
 use openballistics::effects::AerodynamicJump;
+use openballistics::estimation::{DragComponents, DragEstimate, DragEstimateWarning};
 use openballistics::stability::{EpicyclicMode, LinearStability};
 use openballistics::trajectory::{Lead, TrajectoryPoint, ZeroSolution};
 use serde::Serialize;
@@ -259,6 +262,75 @@ impl From<AerodynamicJump> for AerodynamicJumpOutput {
         Self {
             vertical: j.vertical.radians(),
             horizontal: j.horizontal.radians(),
+        }
+    }
+}
+
+/// The drag estimate at one Mach number.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragComponentsOutput {
+    /// Mach number.
+    pub mach: f64,
+    /// Total zero-yaw drag coefficient.
+    pub total: f64,
+    /// Head (nose) pressure drag, including the meplat.
+    pub head: f64,
+    /// Skin-friction drag.
+    pub skin_friction: f64,
+    /// Rotating-band drag.
+    pub rotating_band: f64,
+    /// Boattail (or flare) drag.
+    pub boattail: f64,
+    /// Base drag.
+    pub base: f64,
+    /// Base pressure over free-stream static pressure.
+    pub base_pressure_ratio: f64,
+}
+
+impl From<&DragComponents> for DragComponentsOutput {
+    fn from(c: &DragComponents) -> Self {
+        Self {
+            mach: c.mach,
+            total: c.total,
+            head: c.head,
+            skin_friction: c.skin_friction,
+            rotating_band: c.rotating_band,
+            boattail: c.boattail,
+            base: c.base,
+            base_pressure_ratio: c.base_pressure_ratio,
+        }
+    }
+}
+
+/// A drag estimate: the components at each Mach number and the warnings.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragEstimateOutput {
+    /// The estimate at each requested Mach number.
+    pub components: Vec<DragComponentsOutput>,
+    /// Warnings: `noseTooShortOrBlunt`, `boattailTooLongOrSteep`, or
+    /// `other` for a kind added to the core after this binding.
+    pub warnings: Vec<&'static str>,
+}
+
+impl From<&DragEstimate> for DragEstimateOutput {
+    fn from(e: &DragEstimate) -> Self {
+        Self {
+            components: e
+                .components()
+                .iter()
+                .map(DragComponentsOutput::from)
+                .collect(),
+            warnings: e
+                .warnings()
+                .iter()
+                .map(|w| match w {
+                    DragEstimateWarning::NoseTooShortOrBlunt => "noseTooShortOrBlunt",
+                    DragEstimateWarning::BoattailTooLongOrSteep => "boattailTooLongOrSteep",
+                    _ => "other",
+                })
+                .collect(),
         }
     }
 }

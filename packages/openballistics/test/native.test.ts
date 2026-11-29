@@ -28,6 +28,8 @@ import {
   ballisticCoefficientFromVelocities,
   convertBallisticCoefficient,
   dragCoefficient,
+  estimateDrag,
+  REPORT_MACH_NUMBERS,
   errorBudget,
   fitTruing,
   init,
@@ -433,6 +435,36 @@ const scenarios: Record<string, () => unknown> = {
       site: normalGravity(0.8, 1200),
     };
   },
+
+  dragEstimate: () => ({
+    shell: estimateDrag(
+      {
+        referenceDiameter: 0.155,
+        totalLength: 5.65,
+        noseLength: 3.01,
+        headshape: 0.5,
+        boundaryLayer: "turbulentTurbulent",
+        boattailLength: 0.58,
+        baseDiameter: 0.848,
+        meplatDiameter: 0.09,
+        bandDiameter: 1.02,
+      },
+      REPORT_MACH_NUMBERS,
+    ),
+    flared: estimateDrag(
+      {
+        referenceDiameter: 0.0127,
+        totalLength: 3.25,
+        noseLength: 0.967,
+        headshape: 0.3,
+        boundaryLayer: "laminarTurbulent",
+        boattailLength: 1.18,
+        baseDiameter: 1.63,
+        meplatDiameter: 0.2,
+      },
+      [0.55, 0.93, 1.0, 1.3, 2.7, 4.6],
+    ),
+  }),
 
   linearStability: () => ({
     state: linearStability(spin, coefficients, 1.2, 780, 17000),

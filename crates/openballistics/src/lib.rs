@@ -17,6 +17,7 @@ pub mod atmosphere;
 pub mod drag;
 pub mod effects;
 mod error;
+pub mod estimation;
 pub mod gravity;
 pub mod stability;
 pub mod statistics;

@@ -625,3 +625,59 @@ fn analysis_inputs_are_checked() {
     let error = analysis::monte_carlo(&input, 1.0, 7.0, &[]).unwrap_err();
     assert_eq!(ErrorObject::from(&error).kind, "InvalidParameter");
 }
+
+#[test]
+fn drag_estimate_equals_the_core_result() {
+    use openballistics::estimation::{BoundaryLayer, ProjectileGeometry, estimate_drag};
+    use openballistics_wasm::input::ProjectileGeometryInput;
+
+    let input: ProjectileGeometryInput = read(
+        r#"{ "referenceDiameter": 0.155, "totalLength": 5.65, "noseLength": 3.01,
+             "headshape": 0.5, "boundaryLayer": "turbulentTurbulent",
+             "boattailLength": 0.58, "baseDiameter": 0.848, "meplatDiameter": 0.09,
+             "bandDiameter": 1.02 }"#,
+    )
+    .unwrap();
+    let mach = [0.7, 1.0, 2.5];
+    let output = api::estimate_drag(&input, &mach).unwrap();
+    let core = ProjectileGeometry::new(
+        Length::from_meters(0.155),
+        5.65,
+        3.01,
+        0.5,
+        BoundaryLayer::TurbulentTurbulent,
+    )
+    .unwrap()
+    .with_boattail(0.58, 0.848)
+    .unwrap()
+    .with_meplat_diameter(0.09)
+    .unwrap()
+    .with_band_diameter(1.02)
+    .unwrap();
+    let expected = estimate_drag(&core, &mach).unwrap();
+    for (o, c) in output.components.iter().zip(expected.components()) {
+        assert_eq!(o.total.to_bits(), c.total.to_bits());
+        assert_eq!(o.head.to_bits(), c.head.to_bits());
+        assert_eq!(
+            o.base_pressure_ratio.to_bits(),
+            c.base_pressure_ratio.to_bits()
+        );
+    }
+    assert!(output.warnings.is_empty());
+
+    // Half a boattail is invalid input; the unverified band keeps its kind.
+    let half: ProjectileGeometryInput = read(
+        r#"{ "referenceDiameter": 0.155, "totalLength": 5.65, "noseLength": 3.01,
+             "headshape": 0.5, "boundaryLayer": "laminarTurbulent", "boattailLength": 0.58 }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        api::estimate_drag(&half, &[2.0]),
+        Err(BindingError::InvalidInput(_))
+    ));
+    let error = api::estimate_drag(&input, &[1.01]).unwrap_err();
+    let object = ErrorObject::from(&error);
+    assert_eq!(object.kind, "DragEstimateMachUnverified");
+    assert_eq!(object.mach, Some(1.01));
+    assert_eq!(object.min, Some(1.0));
+}

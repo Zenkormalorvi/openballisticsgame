@@ -1015,3 +1015,91 @@ export interface ErrorBudget {
   /** Linearised variance of the windage, m². */
   readonly windageVariance: number;
 }
+
+/**
+ * The boundary-layer assumption of the drag estimator (R. L. McCoy,
+ * ARBRL-TR-02293, p. 20): `"laminarTurbulent"` (laminar on the nose,
+ * turbulent behind it; advised for smooth projectiles under 20 mm) or
+ * `"turbulentTurbulent"` (turbulent everywhere; advised for larger shell).
+ */
+export type BoundaryLayer = "laminarTurbulent" | "turbulentTurbulent";
+
+/**
+ * Projectile geometry for {@link estimateDrag}. The reference diameter is
+ * in metres; every other length is in calibres (multiples of the reference
+ * diameter). Omitted optional fields mean no boattail, no meplat and no
+ * rotating band.
+ */
+export interface ProjectileGeometry {
+  /** Reference diameter, m: 0.004 to 0.4 (4 to 400 mm, the method's range). */
+  readonly referenceDiameter: number;
+  /** Total length L_T, calibres: at least the nose length. */
+  readonly totalLength: number;
+  /** Nose length L_N, calibres: positive. */
+  readonly noseLength: number;
+  /**
+   * Headshape parameter R_T/R, 0 (cone) to 1 (tangent ogive): the radius
+   * of the tangent ogive of the same length divided by the actual ogive
+   * radius, with R_T = L̂_N² + 1/4 calibres for the nose length L̂_N
+   * extended to a point (ARBRL-TR-02293, Eq. 20).
+   */
+  readonly headshape: number;
+  /** The boundary-layer assumption for skin friction. */
+  readonly boundaryLayer: BoundaryLayer;
+  /**
+   * Boattail (or flare) length L_BT, calibres: positive and at most
+   * `totalLength − noseLength`. Give together with `baseDiameter`.
+   */
+  readonly boattailLength?: number;
+  /** Base diameter d_B, calibres: positive. Give with `boattailLength`. */
+  readonly baseDiameter?: number;
+  /** Meplat diameter d_M, calibres: at least 0 and less than 1. */
+  readonly meplatDiameter?: number;
+  /** Rotating-band diameter d_RB, calibres: at least 1 (1: no band). */
+  readonly bandDiameter?: number;
+}
+
+/**
+ * The drag estimate at one Mach number. Coefficients are referred to the
+ * area of a circle of the reference diameter; `total` is the sum of the
+ * five components.
+ */
+export interface DragComponents {
+  /** Mach number. */
+  readonly mach: number;
+  /** Total zero-yaw drag coefficient C_D0. */
+  readonly total: number;
+  /** Head (nose) pressure drag, including the meplat. */
+  readonly head: number;
+  /** Skin-friction drag. */
+  readonly skinFriction: number;
+  /** Rotating-band drag. */
+  readonly rotatingBand: number;
+  /** Boattail (or flare) pressure drag. */
+  readonly boattail: number;
+  /** Base drag. */
+  readonly base: number;
+  /**
+   * Base pressure over free-stream static pressure. It can come out
+   * negative, which is physically impossible, for a steep flare at high
+   * Mach number (ARBRL-TR-02293, p. 29).
+   */
+  readonly basePressureRatio: number;
+}
+
+/**
+ * A warning the estimator's source program prints for a geometry; the
+ * estimate is still computed. `"noseTooShortOrBlunt"`: nose shorter than
+ * 1 calibre or meplat wider than 0.5 calibre. `"boattailTooLongOrSteep"`:
+ * boattail longer than 1.5 calibres or base narrower than 0.65 calibre.
+ * `"other"`: a kind added to the library after this package.
+ */
+export type DragEstimateWarning = "noseTooShortOrBlunt" | "boattailTooLongOrSteep" | "other";
+
+/** The result of {@link estimateDrag}. */
+export interface DragEstimate {
+  /** The estimate at each requested Mach number, in the order requested. */
+  readonly components: readonly DragComponents[];
+  /** Warnings for the geometry, if any. */
+  readonly warnings: readonly DragEstimateWarning[];
+}

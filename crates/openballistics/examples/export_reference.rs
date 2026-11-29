@@ -24,6 +24,10 @@ use openballistics::atmosphere::{
 };
 use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
+use openballistics::estimation::{
+    BoundaryLayer, DragEstimate, DragEstimateWarning, ProjectileGeometry, REPORT_MACH_NUMBERS,
+    estimate_drag,
+};
 use openballistics::gravity::{NormalGravity, normal_gravity};
 use openballistics::stability::{
     AerodynamicCoefficients, CoefficientTable, LinearStability, SpinProperties,
@@ -650,7 +654,36 @@ fn main() -> Result<(), Error> {
         json!({ "vertical": jump.vertical.radians(), "horizontal": jump.horizontal.radians() }),
     );
 
-    // Zeroing, zero ranges and lead with the rifle scenario.
+    // Drag estimates from geometry: the 155 mm shell of the estimator's
+    // report at its 24 Mach numbers, and a blunt flared body (which draws a
+    // warning) at Mach numbers outside its unverified band.
+    let shell = ProjectileGeometry::new(
+        Length::from_millimeters(155.0),
+        5.65,
+        3.01,
+        0.5,
+        BoundaryLayer::TurbulentTurbulent,
+    )?
+    .with_boattail(0.58, 0.848)?
+    .with_meplat_diameter(0.09)?
+    .with_band_diameter(1.02)?;
+    let flared = ProjectileGeometry::new(
+        Length::from_millimeters(12.7),
+        3.25,
+        0.967,
+        0.3,
+        BoundaryLayer::LaminarTurbulent,
+    )?
+    .with_boattail(1.18, 1.63)?
+    .with_meplat_diameter(0.2)?;
+    out.insert(
+        "dragEstimate".into(),
+        json!({
+            "shell": estimate_json(&estimate_drag(&shell, &REPORT_MACH_NUMBERS)?),
+            "flared": estimate_json(&estimate_drag(&flared, &[0.55, 0.93, 1.0, 1.3, 2.7, 4.6])?),
+        }),
+    );
+
     let rifle = rifle()?;
     let z = rifle.zero(
         Length::from_yards(100.0),
@@ -1026,4 +1059,24 @@ fn analysis_scenarios(out: &mut Map<String, Value>) -> Result<(), Error> {
         impact_json(&analysis.nominal_impact()?),
     );
     Ok(())
+}
+
+fn estimate_json(estimate: &DragEstimate) -> Value {
+    json!({
+        "components": estimate.components().iter().map(|c| json!({
+            "mach": c.mach,
+            "total": c.total,
+            "head": c.head,
+            "skinFriction": c.skin_friction,
+            "rotatingBand": c.rotating_band,
+            "boattail": c.boattail,
+            "base": c.base,
+            "basePressureRatio": c.base_pressure_ratio,
+        })).collect::<Vec<_>>(),
+        "warnings": estimate.warnings().iter().map(|w| match w {
+            DragEstimateWarning::NoseTooShortOrBlunt => "noseTooShortOrBlunt",
+            DragEstimateWarning::BoattailTooLongOrSteep => "boattailTooLongOrSteep",
+            _ => "other",
+        }).collect::<Vec<_>>(),
+    })
 }

@@ -23,6 +23,7 @@ import type {
   AerodynamicJump,
   Air,
   Atmosphere,
+  DragEstimate,
   DragModel,
   ErrorBudget,
   Impact,
@@ -37,6 +38,7 @@ import type {
   LinearStability,
   MuzzleConditions,
   MuzzleVelocityRelation,
+  ProjectileGeometry,
   Shot,
   SpinProperties,
   StabilityParameters,
@@ -287,6 +289,48 @@ export function airAt(atmosphere: Atmosphere, altitude: number): Air {
  */
 export function normalGravity(latitude: number, ellipsoidalHeight: number): number {
   return call(() => wasm.normalGravity(latitude, ellipsoidalHeight));
+}
+
+/**
+ * The 24 Mach numbers at which the drag estimator's source program
+ * evaluates the drag coefficient (R. L. McCoy, ARBRL-TR-02293, listing
+ * `DATA` statement), in increasing order. For a blunt nose some may fall
+ * in the unverified band just above Mach 1 (see {@link estimateDrag}) and
+ * must be left out.
+ */
+export const REPORT_MACH_NUMBERS: readonly number[] = Object.freeze([
+  0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.925, 0.95, 0.975, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 2.0, 2.2,
+  2.5, 3.0, 3.5, 4.0,
+]);
+
+/**
+ * Estimates the zero-yaw drag coefficient and its components (head,
+ * skin friction, rotating band, boattail, base) from projectile geometry,
+ * by R. L. McCoy's MC DRAG method (BRL Technical Report ARBRL-TR-02293,
+ * 1981). Each Mach number is evaluated independently.
+ *
+ * The method is an empirical correlation. Its stated 1σ uncertainty is
+ * about 3 % at supersonic speeds, up to 11 % near Mach 0.95, and about 6 %
+ * at subsonic speeds; it is valid for Mach 0.5 to 5 and reference
+ * diameters 4 to 400 mm. It assumes zero yaw, sea-level air at 15 °C for
+ * the Reynolds number, and γ = 1.4. Mach numbers in the open band from 1
+ * to 1 + 0.37·τ^1.85 (τ = (1 − meplatDiameter)/noseLength), where the
+ * method's head drag could not be verified against its published outputs,
+ * are refused.
+ *
+ * To fly the estimate, pass the totals as a drag table, for example
+ * `{ kind: "table", points: estimate.components.map((c) => [c.mach, c.total]) }`
+ * with Mach numbers in increasing order.
+ *
+ * @param geometry - The projectile geometry.
+ * @param machNumbers - Mach numbers, 0.5 to 5, outside the unverified band.
+ * @returns The estimate at each Mach number and any warnings.
+ * @throws {@link InvalidInputError} for invalid geometry or Mach numbers,
+ *   {@link OutOfRangeError} (kind `DragEstimateMachUnverified`) for a Mach
+ *   number in the unverified band.
+ */
+export function estimateDrag(geometry: ProjectileGeometry, machNumbers: readonly number[]): DragEstimate {
+  return call(() => wasm.estimateDrag(geometry, machNumbers));
 }
 
 /**

@@ -89,6 +89,10 @@ source and every numerical step under error control.
   Mach curves with validated input, shape-preserving cubic or linear
   interpolation, and no silent extrapolation; a constant drag coefficient;
   and a trait for custom models.
+- Drag estimation from geometry (`openballistics::estimation`): the
+  zero-yaw drag coefficient and its components (head, skin friction,
+  rotating band, boattail, base) from a projectile's dimensions, by
+  McCoy's MC DRAG method, usable directly as a drag table.
 - Atmospheres (`openballistics::atmosphere`): the U.S. Standard Atmosphere,
   1976 (identical to the ICAO standard atmosphere to 32 km); a site
   atmosphere from measured station pressure, temperature and humidity (or
@@ -235,6 +239,26 @@ where Ṽ is the speed relative to the air (R. L. McCoy, *Modern Exterior
 Ballistics*, Ch. 5 and 6). Drag tables are used at full resolution and are
 never extrapolated beyond their Mach range.
 
+### Drag estimation from geometry
+
+`estimation::estimate_drag` estimates C_D0 at chosen Mach numbers from a
+`ProjectileGeometry`: reference diameter, total and nose length, headshape
+(cone to tangent ogive), boattail or flare, meplat and rotating band, with
+a laminar/turbulent or fully turbulent boundary layer. It ports the
+FORTRAN program of R. L. McCoy, *"MC DRAG" – A Computer Program for
+Estimating the Drag Coefficients of Projectiles*, BRL Technical Report
+ARBRL-TR-02293 (1981), and reproduces that report's published outputs.
+The method is an empirical correlation for zero yaw, using sea-level air
+at 15 °C for the Reynolds number. The report states its 1σ error as about
+3 % at supersonic speeds, up to 11 % near Mach 0.95, and about 6 % at
+subsonic speeds, and its range as Mach 0.5 to 5 and diameters 4 to
+400 mm; inputs outside these are refused. Mach numbers in a narrow band
+just above Mach 1 (from 1 to 1 + 0.37 τ^1.85, where τ is the nose
+thickness ratio) are also refused, because the method's head drag there
+could not be verified against the report. `DragEstimate::drag_table` turns
+the estimate into a drag table for a trajectory; the estimate's
+uncertainty carries into the result.
+
 ### Atmosphere
 
 The atmosphere supplies air density and speed of sound at each altitude.
@@ -339,7 +363,7 @@ Call `init()` once and await it; it loads the WebAssembly module (from the
 package's own files in Node, by `fetch` elsewhere, or from a URL or bytes
 you pass). Inputs and results are plain objects: a shot describes the
 projectile, atmosphere, wind, sight geometry and integrator, and
-`trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`,
+`trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`, `estimateDrag`,
 `convertBallisticCoefficient`, `muzzleVelocityAt`, `linearStability`,
 `linearStabilityFromParameters`, `aerodynamicJump`, `fitTruing`,
 `ballisticCoefficientFromVelocities`, `monteCarlo`, `sensitivities`,
@@ -358,6 +382,7 @@ one with:
 cargo run --example pistol_trajectory
 cargo run --example truing
 cargo run --example hit_probability
+cargo run --example drag_estimate
 ```
 
 TypeScript examples are in [`examples/typescript`](examples/typescript),
@@ -422,6 +447,10 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   values from independent quadrature (vacuum and straight-line cases)
   within their statistical error; the statistical functions are checked
   against closed forms and numerical integration.
+- The drag estimator reproduces every printed column of the three sample
+  outputs of ARBRL-TR-02293 (Figs. 26–28) to the printed three decimals,
+  except two points of one example that fall in the excluded band above
+  Mach 1.
 - The WebAssembly build, called through the JavaScript package, is checked
   against the native build on a set of scenarios covering every input kind;
   results agree to 1e-12 relative.

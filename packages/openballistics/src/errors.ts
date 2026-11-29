@@ -26,6 +26,9 @@
  *   the Mach numbers flown (`mach`, knots `min` to `max`).
  * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
  *   `TemperatureOutOfRange`: a model was evaluated outside its range.
+ * - `DragEstimateMachUnverified`: the drag estimator was asked for a Mach
+ *   number in the band just above Mach 1 (`min` to `max`, open) where its
+ *   head drag could not be verified, so it is not estimated there.
  * - `GravityHeightOutOfRange`: normal gravity was evaluated at a height
  *   above the WGS 84 ellipsoid (`height`, m) outside `min` to `max`.
  * - `NotMovingDownrange`: the projectile stopped moving along the line of
@@ -55,6 +58,12 @@ export type ErrorDetails =
     }
   | { readonly kind: "InvalidDragTable"; readonly reason: string; readonly row: number }
   | { readonly kind: "MachOutOfRange"; readonly mach: number; readonly min: number; readonly max: number }
+  | {
+      readonly kind: "DragEstimateMachUnverified";
+      readonly mach: number;
+      readonly min: number;
+      readonly max: number;
+    }
   | {
       readonly kind: "DragCorrectionOutOfRange";
       readonly mach: number;
@@ -141,7 +150,7 @@ export class InvalidInputError extends OpenBallisticsError {}
 
 /**
  * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
- * `DragCorrectionOutOfRange`,
+ * `DragCorrectionOutOfRange`, `DragEstimateMachUnverified`,
  * `AltitudeOutOfRange`, `GravityHeightOutOfRange`, `WindHeightOutOfRange`,
  * `TemperatureOutOfRange`,
  * `YawOutOfRange`, `YawOfReposeTooLarge`, `GyroscopicallyUnstable`).
@@ -169,6 +178,7 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   InvalidDragTable: InvalidInputError,
   MachOutOfRange: OutOfRangeError,
   DragCorrectionOutOfRange: OutOfRangeError,
+  DragEstimateMachUnverified: OutOfRangeError,
   AltitudeOutOfRange: OutOfRangeError,
   GravityHeightOutOfRange: OutOfRangeError,
   WindHeightOutOfRange: OutOfRangeError,
