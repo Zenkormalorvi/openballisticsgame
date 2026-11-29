@@ -1,0 +1,195 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Errors from the library arrive as Error subclasses with a stable `kind`
+// and the error's fields in `details`.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  type Atmosphere,
+  ConvergenceError,
+  type DragModel,
+  type ErrorDetails,
+  InvalidInputError,
+  OpenBallisticsError,
+  OutOfRangeError,
+  type Shot,
+  TrajectoryError,
+  airAt,
+  dragCoefficient,
+  init,
+  lead,
+  muzzleVelocityAt,
+  trajectory,
+} from "../src/index.js";
+
+beforeAll(() => init());
+
+const shot: Shot = {
+  projectile: { drag: { kind: "table", points: [[0, 0.2], [3, 0.3]] }, ballisticCoefficient: { value: 300 } },
+  atmosphere: { kind: "standard" },
+  muzzleVelocity: 800,
+};
+
+function thrownBy(f: () => unknown): OpenBallisticsError {
+  try {
+    f();
+  } catch (error) {
+    expect(error).toBeInstanceOf(OpenBallisticsError);
+    expect(error).toBeInstanceOf(Error);
+    return error as OpenBallisticsError;
+  }
+  throw new Error("expected an error");
+}
+
+function expectKind<K extends ErrorDetails["kind"]>(
+  error: OpenBallisticsError,
+  category: typeof OpenBallisticsError,
+  kind: K,
+): Extract<ErrorDetails, { kind: K }> {
+  expect(error).toBeInstanceOf(category);
+  expect(error.name).toBe(category.name);
+  expect(error.kind).toBe(kind);
+  expect(error.details.kind).toBe(kind);
+  expect(error.message.length).toBeGreaterThan(0);
+  return error.details as Extract<ErrorDetails, { kind: K }>;
+}
+
+describe("invalid input", () => {
+  it("rejects an unknown field", () => {
+    const error = thrownBy(() => trajectory({ ...shot, elevaton: 0.01 } as unknown as Shot, [100]));
+    expectKind(error, InvalidInputError, "InvalidInput");
+    expect(error.message).toMatch(/unknown field `elevaton`/);
+  });
+
+  it("rejects an unknown field inside a tagged object", () => {
+    const error = thrownBy(() => airAt({ kind: "standard", altitude: 0 } as unknown as Atmosphere, 0));
+    expectKind(error, InvalidInputError, "InvalidInput");
+  });
+
+  it("rejects a missing field", () => {
+    const error = thrownBy(() => trajectory({ muzzleVelocity: 800 } as unknown as Shot, [100]));
+    expectKind(error, InvalidInputError, "InvalidInput");
+    expect(error.message).toMatch(/missing field `projectile`/);
+  });
+
+  it("rejects an unknown kind", () => {
+    const error = thrownBy(() => airAt({ kind: "tropical" } as unknown as Atmosphere, 0));
+    expectKind(error, InvalidInputError, "InvalidInput");
+  });
+
+  it("rejects a malformed table row", () => {
+    const drag = { kind: "table", points: [[0, 0.2, 1], [3, 0.3]] } as unknown as DragModel;
+    expectKind(thrownBy(() => dragCoefficient(drag, 1)), InvalidInputError, "InvalidInput");
+  });
+
+  it("rejects an inconsistent combination of fields", () => {
+    const projectile = { drag: shot.projectile.drag, ballisticCoefficient: { value: 300 }, diameter: 0.008 };
+    const error = thrownBy(() => trajectory({ ...shot, projectile } as unknown as Shot, [100]));
+    expectKind(error, InvalidInputError, "InvalidInput");
+  });
+
+  it("rejects a non-integer step limit", () => {
+    expectKind(thrownBy(() => trajectory({ ...shot, maxSteps: 1.5 }, [100])), InvalidInputError, "InvalidInput");
+  });
+
+  it("reports an invalid parameter with its name and valid range", () => {
+    const error = thrownBy(() => trajectory({ ...shot, projectile: { ...shot.projectile, mass: -1 } } as Shot, [100]));
+    const details = expectKind(error, InvalidInputError, "InvalidParameter");
+    expect(details.parameter).toBe("mass");
+    expect(details.value).toBe(-1);
+    expect(details.expected).toMatch(/positive/);
+  });
+
+  it("reports a non-finite value", () => {
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...shot, muzzleVelocity: Number.NaN }, [100])),
+      InvalidInputError,
+      "InvalidParameter",
+    );
+    expect(details.value).toBeNaN();
+  });
+
+  it("reports an invalid drag table with its row", () => {
+    const drag: DragModel = { kind: "table", points: [[1, 0.2], [0.5, 0.3]] };
+    const details = expectKind(thrownBy(() => dragCoefficient(drag, 0.7)), InvalidInputError, "InvalidDragTable");
+    expect(details.row).toBe(1);
+  });
+});
+
+describe("out of range", () => {
+  it("reports a Mach number outside the drag table", () => {
+    const projectile: Shot["projectile"] = {
+      drag: { kind: "table", points: [[0, 0.2], [0.85, 0.2]] },
+      ballisticCoefficient: { value: 300 },
+    };
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...shot, projectile }, [100])),
+      OutOfRangeError,
+      "MachOutOfRange",
+    );
+    expect(details.mach).toBeGreaterThan(0.85);
+    expect(details.min).toBe(0);
+    expect(details.max).toBe(0.85);
+  });
+
+  it("reports an altitude outside the atmosphere", () => {
+    const details = expectKind(thrownBy(() => airAt({ kind: "standard" }, 100_000)), OutOfRangeError, "AltitudeOutOfRange");
+    expect(details.altitude).toBe(100_000);
+    expect(details.max).toBe(80_000);
+  });
+
+  it("reports a height outside the wind profile", () => {
+    const wind: Shot["wind"] = {
+      kind: "heightProfile",
+      points: [
+        [-1, { kind: "constant" }],
+        [1, { kind: "constant", crossrange: 1 }],
+      ],
+    };
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...shot, wind }, [1500])),
+      OutOfRangeError,
+      "WindHeightOutOfRange",
+    );
+    expect(details.min).toBe(-1);
+    expect(details.max).toBe(1);
+  });
+
+  it("reports a temperature outside the muzzle velocity table", () => {
+    const details = expectKind(
+      thrownBy(() => muzzleVelocityAt({ kind: "table", points: [[280, 800], [300, 820]] }, 310)),
+      OutOfRangeError,
+      "TemperatureOutOfRange",
+    );
+    expect(details.temperature).toBe(310);
+  });
+});
+
+describe("trajectory and convergence", () => {
+  it("reports a projectile that stops moving downrange", () => {
+    // A steep shot into a strong headwind is carried back toward the shooter.
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...shot, elevation: 1.2, wind: { kind: "constant", downrange: -60 } }, [20_000])),
+      TrajectoryError,
+      "NotMovingDownrange",
+    );
+    expect(details.range).toBeGreaterThan(0);
+    expect(details.range).toBeLessThan(20_000);
+  });
+
+  it("reports the step limit", () => {
+    const details = expectKind(
+      thrownBy(() => trajectory({ ...shot, maxSteps: 10 }, [1000])),
+      ConvergenceError,
+      "TooManySteps",
+    );
+    expect(details.limit).toBe(10);
+  });
+
+  it("rejects lead for a canted rifle", () => {
+    const details = expectKind(thrownBy(() => lead({ ...shot, cant: 0.1 }, 300, 2)), InvalidInputError, "InvalidParameter");
+    expect(details.parameter).toBe("cant");
+  });
+});

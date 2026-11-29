@@ -1,0 +1,16 @@
+{
+  "name": "openballistics-workspace",
+  "private": true,
+  "license": "MPL-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/openballistics",
+    "examples/typescript"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace openballistics",
+    "test": "npm test --workspace openballistics",
+    "check:version": "node scripts/sync-version.mjs --check",
+    "check:licenses": "node scripts/check-npm-licenses.mjs"
+  }
+}

@@ -21,6 +21,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
       - run: cargo test --workspace --no-default-features
+      - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - run: cargo doc --workspace --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
@@ -43,6 +44,29 @@ jobs:
         with:
           targets: thumbv7em-none-eabihf
       - run: cargo build -p openballistics --no-default-features --target thumbv7em-none-eabihf
+
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: node scripts/sync-version.mjs --check
+      - run: npm ci
+      - run: node scripts/check-npm-licenses.mjs
+      - run: npm run build --workspace openballistics
+      - run: npm run typecheck --workspace openballistics
+      - run: npm test --workspace openballistics
+      - run: npm run typecheck --workspace openballistics-examples
+      - run: node examples/typescript/quick-start.ts
+      - run: npm run check-bundle --workspace openballistics-examples
 
   deny:
     runs-on: ubuntu-latest

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- JavaScript and TypeScript package `openballistics` (in
+  `packages/openballistics`) over a WebAssembly build of the library:
+  `init`, `trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`,
+  `dragCoefficient`, `convertBallisticCoefficient`, `muzzleVelocityAt`,
+  `units` conversion helpers, `VERSION`, and typed error classes.
+- WebAssembly bindings crate `openballistics-wasm` (not published).
+- Example program `export_reference` and TypeScript examples for Node and
+  a browser bundle.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

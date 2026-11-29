@@ -1,0 +1,15 @@
+{
+  "name": "openballistics-examples",
+  "private": true,
+  "license": "MPL-2.0",
+  "type": "module",
+  "dependencies": {
+    "openballistics": "*"
+  },
+  "scripts": {
+    "quick-start": "node quick-start.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "bundle": "esbuild browser.ts --bundle --format=esm --platform=browser --loader:.wasm=file --outdir=dist",
+    "check-bundle": "npm run bundle && node check-bundle.mjs"
+  }
+}

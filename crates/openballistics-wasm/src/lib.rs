@@ -1,0 +1,177 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! WebAssembly bindings for the `openballistics` library.
+//!
+//! This crate contains no physics. It converts plain JavaScript objects (in
+//! SI units) to the core library's types, calls the core, and converts the
+//! results and errors back. The idiomatic interface for JavaScript and
+//! TypeScript users is the `openballistics` npm package, which wraps these
+//! functions; they are not meant to be called directly.
+//!
+//! The conversions are ordinary Rust functions in [`api`], so they can be
+//! used and tested without a JavaScript host.
+//!
+//! Results are approximate simulations. Verify them independently before
+//! any real-world use.
+
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+extern crate alloc;
+
+pub mod api;
+pub mod error;
+pub mod input;
+pub mod models;
+pub mod output;
+pub mod value;
+
+use alloc::string::ToString;
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use wasm_bindgen::JsValue;
+use wasm_bindgen::prelude::wasm_bindgen;
+
+use crate::error::{BindingError, ErrorObject};
+use crate::input::{
+    AtmosphereInput, DragInput, MuzzleVelocityInput, ShotInput, ZeroOffsetInput, describe,
+};
+use crate::value::Value;
+
+/// Converts a binding error to the plain object thrown to JavaScript.
+fn error_to_js(error: &BindingError) -> JsValue {
+    let object = ErrorObject::from(error);
+    serde_wasm_bindgen::to_value(&object).unwrap_or_else(|_| JsValue::from_str(&error.to_string()))
+}
+
+/// Reads an input object. It is read first into a [`Value`] tree so that
+/// every key is seen and unknown fields are rejected.
+fn from_js<T: DeserializeOwned>(what: &str, value: JsValue) -> Result<T, JsValue> {
+    let tree: Value =
+        serde_wasm_bindgen::from_value(value).map_err(|e| error_to_js(&describe(what, &e)))?;
+    T::deserialize(tree).map_err(|e| error_to_js(&describe(what, &e)))
+}
+
+/// Converts a result to JavaScript.
+fn to_js<T: Serialize>(result: Result<T, BindingError>) -> Result<JsValue, JsValue> {
+    let value = result.map_err(|e| error_to_js(&e))?;
+    value
+        .serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))
+        .map_err(|e| error_to_js(&describe("result", &e)))
+}
+
+/// Computes a trajectory table at the given distances (m) along the line
+/// of sight. See `openballistics::trajectory::Shot::trajectory`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = trajectory)]
+pub fn trajectory_js(shot: JsValue, ranges: JsValue) -> Result<JsValue, JsValue> {
+    let shot: ShotInput = from_js("shot", shot)?;
+    let ranges: alloc::vec::Vec<f64> = from_js("ranges", ranges)?;
+    to_js(api::trajectory(&shot, &ranges))
+}
+
+/// Solves for the bore angles that hit `offset` at `distance` (m). See
+/// `openballistics::trajectory::Shot::zero`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = zero)]
+pub fn zero_js(shot: JsValue, distance: f64, offset: JsValue) -> Result<JsValue, JsValue> {
+    let shot: ShotInput = from_js("shot", shot)?;
+    let offset: Option<ZeroOffsetInput> = from_js("offset", offset)?;
+    to_js(api::zero(&shot, distance, offset.unwrap_or_default()))
+}
+
+/// Finds where the path crosses the line `height_offset` (m) above the
+/// line of sight, up to `max_range` (m). See
+/// `openballistics::trajectory::Shot::zero_ranges`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = zeroRanges)]
+pub fn zero_ranges_js(
+    shot: JsValue,
+    max_range: f64,
+    height_offset: f64,
+) -> Result<JsValue, JsValue> {
+    let shot: ShotInput = from_js("shot", shot)?;
+    to_js(api::zero_ranges(&shot, max_range, height_offset))
+}
+
+/// Finds the lead on a target at `distance` (m) crossing at
+/// `target_velocity` (m/s). See `openballistics::trajectory::Shot::lead`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = lead)]
+pub fn lead_js(shot: JsValue, distance: f64, target_velocity: f64) -> Result<JsValue, JsValue> {
+    let shot: ShotInput = from_js("shot", shot)?;
+    to_js(api::lead(&shot, distance, target_velocity))
+}
+
+/// Converts a ballistic coefficient (kg/m²) between drag models at a Mach
+/// number. See `openballistics::trajectory::convert_ballistic_coefficient`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = convertBallisticCoefficient)]
+pub fn convert_ballistic_coefficient_js(
+    value: f64,
+    from: JsValue,
+    to: JsValue,
+    mach: f64,
+) -> Result<JsValue, JsValue> {
+    let from: DragInput = from_js("from", from)?;
+    let to: DragInput = from_js("to", to)?;
+    to_js(api::convert_ballistic_coefficient(value, &from, &to, mach))
+}
+
+/// The drag coefficient of a drag model at a Mach number.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = dragCoefficient)]
+pub fn drag_coefficient_js(drag: JsValue, mach: f64) -> Result<JsValue, JsValue> {
+    let drag: DragInput = from_js("drag", drag)?;
+    to_js(api::drag_coefficient(&drag, mach))
+}
+
+/// The air at an altitude (m) above mean sea level.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = airAt)]
+pub fn air_at_js(atmosphere: JsValue, altitude: f64) -> Result<JsValue, JsValue> {
+    let atmosphere: AtmosphereInput = from_js("atmosphere", atmosphere)?;
+    to_js(api::air_at(&atmosphere, altitude))
+}
+
+/// The muzzle velocity (m/s) at a propellant temperature (K).
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = muzzleVelocityAt)]
+pub fn muzzle_velocity_at_js(relation: JsValue, temperature: f64) -> Result<JsValue, JsValue> {
+    let relation: MuzzleVelocityInput = from_js("relation", relation)?;
+    to_js(api::muzzle_velocity_at(&relation, temperature))
+}
+
+/// The version of the core library.
+#[wasm_bindgen(js_name = version)]
+#[must_use]
+pub fn version_js() -> alloc::string::String {
+    openballistics::VERSION.to_string()
+}

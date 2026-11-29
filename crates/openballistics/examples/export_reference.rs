@@ -1,0 +1,433 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Prints native results for a fixed set of scenarios as JSON.
+//!
+//! The tests of the JavaScript package run this program and check that the
+//! WebAssembly build, called through the package, gives the same numbers.
+//! The scenarios are built here directly with the Rust API; the package's
+//! tests describe the same scenarios with its own input objects, so the
+//! comparison also checks the conversion of every input kind.
+//!
+//! All values are printed in SI units (metres, seconds, radians, m/s, J,
+//! kg/m³, K, kg/m²).
+//!
+//! Run with `cargo run --example export_reference`.
+
+use openballistics::Error;
+use openballistics::atmosphere::{
+    ArmyStandardMetro, Atmosphere, Humidity, SiteAtmosphere, SiteConditions, StandardAtmosphere,
+    UniformAtmosphere,
+};
+use openballistics::drag::{ConstantDrag, DragModel, DragTable, Interpolation};
+use openballistics::trajectory::{
+    BallisticCoefficient, HeightProfileWind, Integrator, MuzzleVelocity, Projectile,
+    RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel, ZeroOffset,
+    convert_ballistic_coefficient,
+};
+use openballistics::units::{
+    Acceleration, Angle, ArealDensity, Density, Length, Mass, Pressure, Temperature,
+    TemperatureSensitivity, Time, Velocity,
+};
+use serde_json::{Map, Value, json};
+
+/// An arbitrary smooth drag curve (not a published drag function), used
+/// only to exercise the solver across the transonic range.
+const DRAG_POINTS: [(f64, f64); 9] = [
+    (0.0, 0.2),
+    (0.5, 0.21),
+    (0.8, 0.23),
+    (0.9, 0.28),
+    (1.0, 0.38),
+    (1.1, 0.4),
+    (1.5, 0.36),
+    (2.0, 0.32),
+    (3.0, 0.27),
+];
+
+fn table(interpolation: Interpolation) -> Result<DragTable, Error> {
+    DragTable::with_interpolation(&DRAG_POINTS, interpolation)
+}
+
+fn points(table: &[TrajectoryPoint]) -> Value {
+    Value::Array(
+        table
+            .iter()
+            .map(|p| {
+                let mut row = Map::new();
+                row.insert("range".into(), json!(p.range.meters()));
+                row.insert("horizontalRange".into(), json!(p.horizontal_range.meters()));
+                row.insert("time".into(), json!(p.time.seconds()));
+                row.insert("height".into(), json!(p.height.meters()));
+                row.insert(
+                    "heightAboveLineOfSight".into(),
+                    json!(p.height_above_line_of_sight.meters()),
+                );
+                row.insert("windage".into(), json!(p.windage.meters()));
+                row.insert("velocity".into(), json!(p.velocity.meters_per_second()));
+                row.insert("airspeed".into(), json!(p.airspeed.meters_per_second()));
+                row.insert("mach".into(), json!(p.mach));
+                if let Some(e) = p.energy {
+                    row.insert("energy".into(), json!(e.joules()));
+                }
+                Value::Object(row)
+            })
+            .collect(),
+    )
+}
+
+fn meters(step: f64, count: u32) -> Vec<Length> {
+    (0..=count)
+        .map(|i| Length::from_meters(step * f64::from(i)))
+        .collect()
+}
+
+fn yards(step: f64, count: u32) -> Vec<Length> {
+    (0..=count)
+        .map(|i| Length::from_yards(step * f64::from(i)))
+        .collect()
+}
+
+fn trajectory<D: DragModel, A: Atmosphere, W: WindModel>(
+    shot: &Shot<D, A, W>,
+    ranges: &[Length],
+) -> Result<Value, Error> {
+    Ok(points(&shot.trajectory(ranges)?))
+}
+
+/// The rifle scenario shared by several entries: monotone-cubic table,
+/// standard Army Standard Metro.
+fn rifle() -> Result<Shot<DragTable, ArmyStandardMetro>, Error> {
+    let bc = BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.25))?;
+    let projectile = Projectile::new(table(Interpolation::MonotoneCubic)?, bc)
+        .with_mass(Mass::from_grains(150.0))?;
+    Ok(Shot::new(
+        projectile,
+        ArmyStandardMetro::standard(),
+        Velocity::from_feet_per_second(2800.0),
+    )
+    .with_elevation(Angle::from_moa(5.0))
+    .with_sight_height(Length::from_inches(1.5)))
+}
+
+fn main() -> Result<(), Error> {
+    let mut out = Map::new();
+    out.insert("version".into(), json!(openballistics::VERSION));
+
+    // Vacuum.
+    let vacuum = UniformAtmosphere::new(
+        Density::from_kilograms_per_cubic_meter(0.0),
+        Velocity::from_meters_per_second(340.0),
+        Temperature::from_kelvin(288.15),
+    )?;
+    let shot = Shot::new(
+        Projectile::new(
+            ConstantDrag::new(0.3)?,
+            BallisticCoefficient::new(ArealDensity::from_kilograms_per_square_meter(350.0))?,
+        ),
+        vacuum,
+        Velocity::from_meters_per_second(800.0),
+    )
+    .with_elevation(Angle::from_radians(0.01))
+    .with_sight_height(Length::from_meters(0.05));
+    out.insert("vacuum".into(), trajectory(&shot, &meters(100.0, 10))?);
+
+    // Drag table, Army Standard Metro.
+    out.insert(
+        "tableMetro".into(),
+        trajectory(&rifle()?, &yards(100.0, 10))?,
+    );
+
+    // Linear table, site atmosphere (relative humidity, CO₂), compass wind,
+    // cant, inclined line of sight, lateral sight offset, windage angle.
+    let site = SiteAtmosphere::new(
+        SiteConditions::new(
+            Length::from_meters(1500.0),
+            Pressure::from_pascals(85_000.0),
+            Temperature::from_celsius(10.0),
+            Humidity::Relative(0.5),
+        )
+        .with_carbon_dioxide_fraction(0.00045),
+    )?;
+    let projectile = Projectile::new(
+        table(Interpolation::Linear)?,
+        BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.3))?,
+    )
+    .with_mass(Mass::from_grams(11.0))?;
+    let shot = Shot::new(projectile, site, Velocity::from_meters_per_second(850.0))
+        .with_muzzle_altitude(Length::from_meters(1500.0))
+        .with_wind(Wind::from_compass(
+            Velocity::from_meters_per_second(5.0),
+            Angle::from_degrees(45.0),
+            Angle::from_degrees(10.0),
+        ))
+        .with_cant(Angle::from_degrees(2.0))
+        .with_line_of_sight_angle(Angle::from_degrees(8.0))
+        .with_lateral_sight_offset(Length::from_meters(0.01))
+        .with_windage(Angle::from_radians(0.0005))
+        .with_elevation(Angle::from_radians(0.004))
+        .with_sight_height(Length::from_meters(0.04));
+    out.insert(
+        "siteWindCantInclined".into(),
+        trajectory(&shot, &meters(100.0, 8))?,
+    );
+
+    // Banded ballistic coefficient, dew point, wind varying with height.
+    let site = SiteAtmosphere::new(SiteConditions::new(
+        Length::from_meters(300.0),
+        Pressure::from_hectopascals(980.0),
+        Temperature::from_fahrenheit(75.0),
+        Humidity::DewPoint(Temperature::from_fahrenheit(55.0)),
+    ))?;
+    let bc = BallisticCoefficient::banded(&[
+        (
+            Velocity::from_meters_per_second(0.0),
+            ArealDensity::from_pounds_per_square_inch(0.22),
+        ),
+        (
+            Velocity::from_meters_per_second(500.0),
+            ArealDensity::from_pounds_per_square_inch(0.24),
+        ),
+        (
+            Velocity::from_meters_per_second(700.0),
+            ArealDensity::from_pounds_per_square_inch(0.25),
+        ),
+    ])?;
+    let wind = HeightProfileWind::new(&[
+        (
+            Length::from_meters(-50.0),
+            Wind::new(
+                Velocity::from_meters_per_second(0.0),
+                Velocity::from_meters_per_second(0.0),
+                Velocity::from_meters_per_second(2.0),
+            ),
+        ),
+        (
+            Length::from_meters(50.0),
+            Wind::from_clock(Velocity::from_miles_per_hour(10.0), 3.5),
+        ),
+    ])?;
+    let shot = Shot::new(
+        Projectile::new(table(Interpolation::MonotoneCubic)?, bc),
+        site,
+        Velocity::from_meters_per_second(820.0),
+    )
+    .with_muzzle_altitude(Length::from_meters(300.0))
+    .with_wind(wind)
+    .with_elevation(Angle::from_milliradians(3.0))
+    .with_sight_height(Length::from_meters(0.045));
+    out.insert(
+        "bandedHeightProfileWind".into(),
+        trajectory(&shot, &meters(100.0, 10))?,
+    );
+
+    // Density altitude, range-segmented wind.
+    let site = SiteAtmosphere::from_density_altitude(
+        Length::from_meters(1000.0),
+        Length::from_feet(5000.0),
+        Temperature::from_celsius(25.0),
+    )?;
+    let wind = RangeSegmentedWind::new(&[
+        (
+            Length::from_meters(0.0),
+            Wind::from_clock(Velocity::from_meters_per_second(3.0), 9.0),
+        ),
+        (
+            Length::from_meters(250.0),
+            Wind::new(
+                Velocity::from_meters_per_second(-1.0),
+                Velocity::from_meters_per_second(0.5),
+                Velocity::from_meters_per_second(4.0),
+            ),
+        ),
+        (
+            Length::from_meters(600.0),
+            Wind::from_compass(
+                Velocity::from_meters_per_second(6.0),
+                Angle::from_degrees(270.0),
+                Angle::from_degrees(0.0),
+            ),
+        ),
+    ])?;
+    let bc = BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.28))?;
+    let shot = Shot::new(
+        Projectile::new(table(Interpolation::MonotoneCubic)?, bc),
+        site,
+        Velocity::from_meters_per_second(800.0),
+    )
+    .with_muzzle_altitude(Length::from_meters(1000.0))
+    .with_wind(wind)
+    .with_elevation(Angle::from_milliradians(4.0));
+    out.insert(
+        "densityAltitudeSegmentedWind".into(),
+        trajectory(&shot, &meters(100.0, 9))?,
+    );
+
+    // Army Standard Metro at a site, constant drag, projectile from mass and
+    // diameter, constant wind, fixed step, gravity and step limit.
+    let metro = ArmyStandardMetro::at_site(
+        Length::from_feet(4000.0),
+        Temperature::from_fahrenheit(40.0),
+        Pressure::from_inches_of_mercury(25.8),
+    )?;
+    let projectile = Projectile::from_mass_and_diameter(
+        ConstantDrag::new(0.25)?,
+        Mass::from_grains(230.0),
+        Length::from_inches(0.452),
+        1.1,
+    )?;
+    let shot = Shot::new(projectile, metro, Velocity::from_feet_per_second(860.0))
+        .with_muzzle_altitude(Length::from_feet(4000.0))
+        .with_wind(Wind::new(
+            Velocity::from_meters_per_second(1.0),
+            Velocity::from_meters_per_second(-0.2),
+            Velocity::from_meters_per_second(-2.0),
+        ))
+        .with_integrator(Integrator::FixedRungeKutta4 {
+            step: Time::from_seconds(1e-3),
+        })
+        .with_gravity(Acceleration::from_meters_per_second_squared(9.80))
+        .with_max_steps(100_000)
+        .with_elevation(Angle::from_degrees(0.3));
+    out.insert(
+        "metroSiteFixedStep".into(),
+        trajectory(&shot, &yards(25.0, 8))?,
+    );
+
+    // Standard atmosphere, adaptive integrator with custom tolerances.
+    let shot = Shot::new(
+        Projectile::new(
+            table(Interpolation::MonotoneCubic)?,
+            BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.2))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_meters_per_second(900.0),
+    )
+    .with_integrator(Integrator::AdaptiveRungeKutta4 {
+        relative_tolerance: 1e-8,
+        position_tolerance: Length::from_meters(1e-6),
+        velocity_tolerance: Velocity::from_meters_per_second(1e-6),
+    })
+    .with_elevation(Angle::from_degrees(30.0));
+    out.insert(
+        "standardSteep".into(),
+        trajectory(&shot, &meters(500.0, 6))?,
+    );
+
+    // Zeroing, zero ranges and lead with the rifle scenario.
+    let rifle = rifle()?;
+    let z = rifle.zero(
+        Length::from_yards(100.0),
+        ZeroOffset::new(Length::from_meters(0.01), Length::from_meters(-0.005)),
+    )?;
+    out.insert(
+        "zero".into(),
+        json!({ "elevation": z.elevation.radians(), "windage": z.windage.radians() }),
+    );
+    let z = rifle.zero(Length::from_meters(300.0), ZeroOffset::default())?;
+    out.insert(
+        "zeroDefaultOffset".into(),
+        json!({ "elevation": z.elevation.radians(), "windage": z.windage.radians() }),
+    );
+    let crossings = rifle
+        .clone()
+        .with_elevation(Angle::from_milliradians(3.0))
+        .zero_ranges(Length::from_meters(1000.0), Length::from_meters(0.0))?;
+    out.insert(
+        "zeroRanges".into(),
+        json!(crossings.iter().map(|r| r.meters()).collect::<Vec<_>>()),
+    );
+    let crossings = rifle
+        .clone()
+        .with_elevation(Angle::from_milliradians(3.0))
+        .zero_ranges(Length::from_meters(600.0), Length::from_meters(0.1))?;
+    out.insert(
+        "zeroRangesOffset".into(),
+        json!(crossings.iter().map(|r| r.meters()).collect::<Vec<_>>()),
+    );
+    let lead = rifle.lead(
+        Length::from_meters(500.0),
+        Velocity::from_meters_per_second(3.0),
+    )?;
+    out.insert(
+        "lead".into(),
+        json!({
+            "windage": lead.windage.radians(),
+            "angle": lead.angle.radians(),
+            "distance": lead.distance.meters(),
+            "timeOfFlight": lead.time_of_flight.seconds(),
+        }),
+    );
+
+    // Atmosphere evaluation.
+    let air = |a: &dyn Atmosphere, z: f64| -> Result<Value, Error> {
+        let air = a.air_at(Length::from_meters(z))?;
+        Ok(json!({
+            "density": air.density.kilograms_per_cubic_meter(),
+            "speedOfSound": air.speed_of_sound.meters_per_second(),
+            "temperature": air.temperature.kelvin(),
+        }))
+    };
+    let site = SiteAtmosphere::new(SiteConditions::new(
+        Length::from_meters(500.0),
+        Pressure::from_pascals(95_000.0),
+        Temperature::from_kelvin(295.0),
+        Humidity::Relative(0.8),
+    ))?;
+    out.insert(
+        "air".into(),
+        json!({
+            "standard": air(&StandardAtmosphere::new(), 2000.0)?,
+            "site": air(&site, 1200.0)?,
+            "metro": air(&ArmyStandardMetro::standard(), 300.0)?,
+        }),
+    );
+
+    // Ballistic coefficient conversion and drag coefficient.
+    let converted = convert_ballistic_coefficient(
+        ArealDensity::from_kilograms_per_square_meter(300.0),
+        &table(Interpolation::MonotoneCubic)?,
+        &ConstantDrag::new(0.3)?,
+        1.2,
+    )?;
+    out.insert(
+        "convertedBallisticCoefficient".into(),
+        json!(converted.kilograms_per_square_meter()),
+    );
+    out.insert(
+        "dragCoefficient".into(),
+        json!(table(Interpolation::MonotoneCubic)?.drag_coefficient(0.95)?),
+    );
+
+    // Muzzle velocity from propellant temperature.
+    let linear = MuzzleVelocity::linear(
+        Velocity::from_feet_per_second(2800.0),
+        Temperature::from_fahrenheit(59.0),
+        TemperatureSensitivity::from_feet_per_second_per_fahrenheit(1.2),
+    )?;
+    let tabulated = MuzzleVelocity::table(&[
+        (
+            Temperature::from_celsius(-10.0),
+            Velocity::from_meters_per_second(830.0),
+        ),
+        (
+            Temperature::from_celsius(20.0),
+            Velocity::from_meters_per_second(850.0),
+        ),
+        (
+            Temperature::from_celsius(40.0),
+            Velocity::from_meters_per_second(866.0),
+        ),
+    ])?;
+    out.insert(
+        "muzzleVelocity".into(),
+        json!({
+            "linear": linear.at(Temperature::from_fahrenheit(90.0))?.meters_per_second(),
+            "table": tabulated.at(Temperature::from_celsius(30.0))?.meters_per_second(),
+        }),
+    );
+
+    println!("{}", Value::Object(out));
+    Ok(())
+}

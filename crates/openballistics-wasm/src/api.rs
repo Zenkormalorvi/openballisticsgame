@@ -1,0 +1,141 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The binding operations as plain Rust functions over the input and
+//! output types. Each builds the core types, calls one core function and
+//! converts the result.
+
+use alloc::vec::Vec;
+
+use openballistics::atmosphere::Atmosphere;
+use openballistics::drag::DragModel;
+use openballistics::trajectory::convert_ballistic_coefficient as core_convert;
+use openballistics::units::{ArealDensity, Length, Temperature, Velocity};
+
+use crate::error::BindingError;
+use crate::input::{AtmosphereInput, DragInput, MuzzleVelocityInput, ShotInput, ZeroOffsetInput};
+use crate::output::{AirOutput, LeadOutput, TrajectoryPointOutput, ZeroSolutionOutput};
+
+/// The trajectory at distances `ranges` (m) along the line of sight.
+///
+/// # Errors
+///
+/// Any error building the shot or computing the trajectory.
+pub fn trajectory(
+    shot: &ShotInput,
+    ranges: &[f64],
+) -> Result<Vec<TrajectoryPointOutput>, BindingError> {
+    let ranges: Vec<Length> = ranges.iter().map(|&r| Length::from_meters(r)).collect();
+    let table = shot.build()?.trajectory(&ranges)?;
+    Ok(table.iter().map(TrajectoryPointOutput::from).collect())
+}
+
+/// The bore angles that hit `offset` at `distance` (m).
+///
+/// # Errors
+///
+/// Any error building the shot or zeroing.
+pub fn zero(
+    shot: &ShotInput,
+    distance: f64,
+    offset: ZeroOffsetInput,
+) -> Result<ZeroSolutionOutput, BindingError> {
+    let solution = shot
+        .build()?
+        .zero(Length::from_meters(distance), offset.build())?;
+    Ok(solution.into())
+}
+
+/// The distances (m) at which the path crosses the line `height_offset`
+/// (m) above the line of sight, up to `max_range` (m).
+///
+/// # Errors
+///
+/// Any error building the shot or finding the crossings.
+pub fn zero_ranges(
+    shot: &ShotInput,
+    max_range: f64,
+    height_offset: f64,
+) -> Result<Vec<f64>, BindingError> {
+    let ranges = shot.build()?.zero_ranges(
+        Length::from_meters(max_range),
+        Length::from_meters(height_offset),
+    )?;
+    Ok(ranges.iter().map(|r| r.meters()).collect())
+}
+
+/// The lead on a target at `distance` (m) crossing at `target_velocity`
+/// (m/s).
+///
+/// # Errors
+///
+/// Any error building the shot or finding the lead.
+pub fn lead(
+    shot: &ShotInput,
+    distance: f64,
+    target_velocity: f64,
+) -> Result<LeadOutput, BindingError> {
+    let lead = shot.build()?.lead(
+        Length::from_meters(distance),
+        Velocity::from_meters_per_second(target_velocity),
+    )?;
+    Ok(lead.into())
+}
+
+/// A ballistic coefficient (kg/m²) converted between drag models at a Mach
+/// number.
+///
+/// # Errors
+///
+/// Any error building the drag models or converting.
+pub fn convert_ballistic_coefficient(
+    value: f64,
+    from: &DragInput,
+    to: &DragInput,
+    mach: f64,
+) -> Result<f64, BindingError> {
+    let converted = core_convert(
+        ArealDensity::from_kilograms_per_square_meter(value),
+        &from.build()?,
+        &to.build()?,
+        mach,
+    )?;
+    Ok(converted.kilograms_per_square_meter())
+}
+
+/// The drag coefficient of a drag model at a Mach number.
+///
+/// # Errors
+///
+/// Any error building the drag model or evaluating it.
+pub fn drag_coefficient(drag: &DragInput, mach: f64) -> Result<f64, BindingError> {
+    Ok(drag.build()?.drag_coefficient(mach)?)
+}
+
+/// The air at `altitude` (m) above mean sea level.
+///
+/// # Errors
+///
+/// Any error building the atmosphere or evaluating it.
+pub fn air_at(atmosphere: &AtmosphereInput, altitude: f64) -> Result<AirOutput, BindingError> {
+    Ok(atmosphere
+        .build()?
+        .air_at(Length::from_meters(altitude))?
+        .into())
+}
+
+/// The muzzle velocity (m/s) at propellant temperature `temperature` (K).
+///
+/// # Errors
+///
+/// Any error building the relation or evaluating it.
+pub fn muzzle_velocity_at(
+    relation: &MuzzleVelocityInput,
+    temperature: f64,
+) -> Result<f64, BindingError> {
+    Ok(relation
+        .build()?
+        .at(Temperature::from_kelvin(temperature))?
+        .meters_per_second())
+}

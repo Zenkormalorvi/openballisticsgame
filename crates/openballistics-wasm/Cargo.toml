@@ -1,0 +1,29 @@
+[package]
+name = "openballistics-wasm"
+description = "WebAssembly bindings for the openballistics exterior ballistics library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openballistics = { path = "../openballistics", default-features = false }
+serde = { version = "1.0.183", features = ["derive"] }
+serde-wasm-bindgen = "0.6"
+wasm-bindgen = "0.2.100"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
+
+# The numerical results must match the native build to the last bit, so the
+# generated module is not post-processed by wasm-opt.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false

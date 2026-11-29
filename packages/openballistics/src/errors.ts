@@ -1,0 +1,150 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+/**
+ * The details of an error, by kind. Numeric fields are in SI units (m, s,
+ * K, m/s); `min` and `max` bound the valid range of the requested value.
+ *
+ * - `NotInitialized`: a function was called before {@link init} finished.
+ * - `InvalidInput`: an input object has a missing, unknown or mistyped
+ *   field, or an inconsistent combination of fields.
+ * - `InvalidParameter`: a value is outside its valid range.
+ * - `InvalidDragTable`: a drag table failed validation.
+ * - `MachOutOfRange`, `AltitudeOutOfRange`, `WindHeightOutOfRange`,
+ *   `TemperatureOutOfRange`: a model was evaluated outside its range.
+ * - `NotMovingDownrange`: the projectile stopped moving along the line of
+ *   sight before the last requested range.
+ * - `BandBoundaryReversal`: ballistic-coefficient bands trap the airspeed
+ *   on a band bound.
+ * - `NonFiniteState`: the projectile state became NaN or infinite.
+ * - `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`: the
+ *   integration could not complete.
+ * - `ZeroNotConverged`, `LeadNotConverged`: an iteration did not converge.
+ * - `Other`: an error kind added to the library after this package's
+ *   mapping; see the message.
+ */
+export type ErrorDetails =
+  | { readonly kind: "NotInitialized" }
+  | { readonly kind: "InvalidInput" }
+  | {
+      readonly kind: "InvalidParameter";
+      readonly parameter: string;
+      readonly value: number;
+      readonly expected: string;
+    }
+  | { readonly kind: "InvalidDragTable"; readonly reason: string; readonly row: number }
+  | { readonly kind: "MachOutOfRange"; readonly mach: number; readonly min: number; readonly max: number }
+  | {
+      readonly kind: "AltitudeOutOfRange";
+      readonly altitude: number;
+      readonly min: number;
+      readonly max: number;
+    }
+  | {
+      readonly kind: "WindHeightOutOfRange";
+      readonly height: number;
+      readonly min: number;
+      readonly max: number;
+    }
+  | {
+      readonly kind: "TemperatureOutOfRange";
+      readonly temperature: number;
+      readonly min: number;
+      readonly max: number;
+    }
+  | { readonly kind: "NotMovingDownrange"; readonly range: number }
+  | { readonly kind: "BandBoundaryReversal"; readonly bound: number; readonly time: number }
+  | { readonly kind: "NonFiniteState"; readonly time: number }
+  | { readonly kind: "StepSizeTooSmall"; readonly time: number }
+  | { readonly kind: "TooManySteps"; readonly limit: number }
+  | { readonly kind: "EventNotConverged"; readonly time: number }
+  | { readonly kind: "ZeroNotConverged"; readonly residual: number }
+  | { readonly kind: "LeadNotConverged"; readonly residual: number }
+  | { readonly kind: "Other" };
+
+/** The kind of an error: a stable name. */
+export type ErrorKind = ErrorDetails["kind"];
+
+/**
+ * The base class of every error thrown by this package. `kind` names the
+ * error and `details` carries its fields.
+ */
+export class OpenBallisticsError extends Error {
+  /** The kind of error. */
+  readonly kind: ErrorKind;
+  /** The error's fields, discriminated by `kind`. */
+  readonly details: ErrorDetails;
+
+  /** Creates an error from its details and message. */
+  constructor(details: ErrorDetails, message: string) {
+    super(message);
+    this.name = new.target.name;
+    this.kind = details.kind;
+    this.details = details;
+  }
+}
+
+/**
+ * An input object or value is invalid (kinds `InvalidInput`,
+ * `InvalidParameter`, `InvalidDragTable`).
+ */
+export class InvalidInputError extends OpenBallisticsError {}
+
+/**
+ * A model was evaluated outside its valid range (kinds `MachOutOfRange`,
+ * `AltitudeOutOfRange`, `WindHeightOutOfRange`, `TemperatureOutOfRange`).
+ */
+export class OutOfRangeError extends OpenBallisticsError {}
+
+/**
+ * A numerical method did not complete or converge (kinds
+ * `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`,
+ * `ZeroNotConverged`, `LeadNotConverged`).
+ */
+export class ConvergenceError extends OpenBallisticsError {}
+
+/**
+ * The trajectory cannot be continued (kinds `NotMovingDownrange`,
+ * `BandBoundaryReversal`, `NonFiniteState`).
+ */
+export class TrajectoryError extends OpenBallisticsError {}
+
+const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
+  NotInitialized: OpenBallisticsError,
+  InvalidInput: InvalidInputError,
+  InvalidParameter: InvalidInputError,
+  InvalidDragTable: InvalidInputError,
+  MachOutOfRange: OutOfRangeError,
+  AltitudeOutOfRange: OutOfRangeError,
+  WindHeightOutOfRange: OutOfRangeError,
+  TemperatureOutOfRange: OutOfRangeError,
+  NotMovingDownrange: TrajectoryError,
+  BandBoundaryReversal: TrajectoryError,
+  NonFiniteState: TrajectoryError,
+  StepSizeTooSmall: ConvergenceError,
+  TooManySteps: ConvergenceError,
+  EventNotConverged: ConvergenceError,
+  ZeroNotConverged: ConvergenceError,
+  LeadNotConverged: ConvergenceError,
+  Other: OpenBallisticsError,
+};
+
+function isKind(kind: unknown): kind is ErrorKind {
+  return typeof kind === "string" && Object.prototype.hasOwnProperty.call(CATEGORY, kind);
+}
+
+/**
+ * Converts a value thrown by the WebAssembly module (a plain object with
+ * `kind`, `message` and fields) to an {@link OpenBallisticsError}. Other
+ * values (such as a JavaScript `RangeError`) are returned unchanged.
+ * @internal
+ */
+export function fromThrown(thrown: unknown): unknown {
+  if (typeof thrown !== "object" || thrown === null) return thrown;
+  const record = thrown as { readonly kind?: unknown; readonly message?: unknown };
+  if (!isKind(record.kind) || typeof record.message !== "string") return thrown;
+  const { name: _name, message, ...fields } = thrown as Record<string, unknown>;
+  const Category = CATEGORY[record.kind];
+  return new Category(fields as ErrorDetails, message as string);
+}

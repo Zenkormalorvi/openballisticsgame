@@ -1,0 +1,338 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Determinism check: the WebAssembly build, called through this package,
+// must reproduce the native Rust results to 1e-12 relative (or 1e-12
+// absolute for values within 1e-12 of zero). The native results come from
+// running the Rust example `export_reference` at test time; they are never
+// stored. The scenarios below describe the same shots as that example,
+// built independently with this package's input objects, so the comparison
+// also checks the conversion of every input kind.
+
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  type DragModel,
+  type Interpolation,
+  type Shot,
+  VERSION,
+  airAt,
+  convertBallisticCoefficient,
+  dragCoefficient,
+  init,
+  lead,
+  muzzleVelocityAt,
+  trajectory,
+  units,
+  zero,
+  zeroRanges,
+} from "../src/index.js";
+
+const REPOSITORY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+const RELATIVE_TOLERANCE = 1e-12;
+const ABSOLUTE_TOLERANCE = 1e-12;
+
+type Json = number | string | boolean | null | Json[] | { [key: string]: Json };
+
+let reference: { [key: string]: Json };
+
+beforeAll(async () => {
+  await init();
+  const output = execFileSync(
+    "cargo",
+    ["run", "--quiet", "--package", "openballistics", "--example", "export_reference"],
+    { cwd: REPOSITORY_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  reference = JSON.parse(output) as { [key: string]: Json };
+});
+
+interface Comparison {
+  numbers: number;
+}
+
+/** Compares `actual` with `expected` recursively, collecting mismatches. */
+function compare(path: string, actual: unknown, expected: Json, stats: Comparison, failures: string[]): void {
+  if (typeof expected === "number") {
+    if (typeof actual !== "number") {
+      failures.push(`${path}: expected a number, got ${String(actual)}`);
+      return;
+    }
+    stats.numbers++;
+    if (Object.is(actual, expected)) return;
+    const difference = Math.abs(actual - expected);
+    const relative = difference / Math.abs(expected);
+    if (!(difference <= ABSOLUTE_TOLERANCE || relative <= RELATIVE_TOLERANCE)) {
+      failures.push(`${path}: ${actual} differs from native ${expected} (relative ${relative})`);
+    }
+    return;
+  }
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) {
+      failures.push(`${path}: expected an array of ${expected.length}, got ${JSON.stringify(actual)}`);
+      return;
+    }
+    expected.forEach((e, i) => compare(`${path}[${i}]`, actual[i], e, stats, failures));
+    return;
+  }
+  if (typeof expected === "object" && expected !== null) {
+    if (typeof actual !== "object" || actual === null) {
+      failures.push(`${path}: expected an object, got ${String(actual)}`);
+      return;
+    }
+    const actualRecord = actual as Record<string, unknown>;
+    const expectedKeys = Object.keys(expected).sort();
+    const actualKeys = Object.keys(actualRecord).sort();
+    if (JSON.stringify(expectedKeys) !== JSON.stringify(actualKeys)) {
+      failures.push(`${path}: keys ${actualKeys.join(",")} differ from native ${expectedKeys.join(",")}`);
+      return;
+    }
+    for (const key of expectedKeys) {
+      compare(`${path}.${key}`, actualRecord[key], expected[key] as Json, stats, failures);
+    }
+    return;
+  }
+  if (actual !== expected) failures.push(`${path}: ${String(actual)} differs from native ${String(expected)}`);
+}
+
+// The same arbitrary drag curve as the Rust example (not a published drag
+// function).
+const DRAG_POINTS: readonly (readonly [number, number])[] = [
+  [0.0, 0.2],
+  [0.5, 0.21],
+  [0.8, 0.23],
+  [0.9, 0.28],
+  [1.0, 0.38],
+  [1.1, 0.4],
+  [1.5, 0.36],
+  [2.0, 0.32],
+  [3.0, 0.27],
+];
+
+const table = (interpolation: Interpolation): DragModel => ({ kind: "table", points: DRAG_POINTS, interpolation });
+
+const meters = (step: number, count: number): number[] => Array.from({ length: count + 1 }, (_, i) => step * i);
+const yards = (step: number, count: number): number[] =>
+  Array.from({ length: count + 1 }, (_, i) => units.fromYards(step * i));
+
+const rifle: Shot = {
+  projectile: {
+    drag: table("monotoneCubic"),
+    ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.25) },
+    mass: units.fromGrains(150),
+  },
+  atmosphere: { kind: "armyStandardMetro" },
+  muzzleVelocity: units.fromFeetPerSecond(2800),
+  elevation: units.fromMoa(5),
+  sightHeight: units.fromInches(1.5),
+};
+
+/** Each scenario computes the value the Rust example prints under its name. */
+const scenarios: Record<string, () => unknown> = {
+  version: () => VERSION,
+
+  vacuum: () =>
+    trajectory(
+      {
+        projectile: { drag: { kind: "constant", dragCoefficient: 0.3 }, ballisticCoefficient: { value: 350 } },
+        atmosphere: { kind: "uniform", density: 0, speedOfSound: 340, temperature: 288.15 },
+        muzzleVelocity: 800,
+        elevation: 0.01,
+        sightHeight: 0.05,
+      },
+      meters(100, 10),
+    ),
+
+  tableMetro: () => trajectory(rifle, yards(100, 10)),
+
+  siteWindCantInclined: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: table("linear"),
+          ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.3) },
+          mass: units.fromGrams(11),
+        },
+        atmosphere: {
+          kind: "site",
+          altitude: 1500,
+          pressure: 85000,
+          temperature: units.fromCelsius(10),
+          relativeHumidity: 0.5,
+          carbonDioxideFraction: 0.00045,
+        },
+        muzzleVelocity: 850,
+        muzzleAltitude: 1500,
+        wind: { kind: "compass", speed: 5, fromDirection: units.fromDegrees(45), shotAzimuth: units.fromDegrees(10) },
+        cant: units.fromDegrees(2),
+        lineOfSightAngle: units.fromDegrees(8),
+        lateralSightOffset: 0.01,
+        windage: 0.0005,
+        elevation: 0.004,
+        sightHeight: 0.04,
+      },
+      meters(100, 8),
+    ),
+
+  bandedHeightProfileWind: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: table("monotoneCubic"),
+          ballisticCoefficient: {
+            bands: [
+              [0, units.fromPoundsPerSquareInch(0.22)],
+              [500, units.fromPoundsPerSquareInch(0.24)],
+              [700, units.fromPoundsPerSquareInch(0.25)],
+            ],
+          },
+        },
+        atmosphere: {
+          kind: "site",
+          altitude: 300,
+          pressure: units.fromHectopascals(980),
+          temperature: units.fromFahrenheit(75),
+          dewPoint: units.fromFahrenheit(55),
+        },
+        muzzleVelocity: 820,
+        muzzleAltitude: 300,
+        wind: {
+          kind: "heightProfile",
+          points: [
+            [-50, { kind: "constant", crossrange: 2 }],
+            [50, { kind: "clock", speed: units.fromMilesPerHour(10), hours: 3.5 }],
+          ],
+        },
+        elevation: units.fromMilliradians(3),
+        sightHeight: 0.045,
+      },
+      meters(100, 10),
+    ),
+
+  densityAltitudeSegmentedWind: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: table("monotoneCubic"),
+          ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.28) },
+        },
+        atmosphere: {
+          kind: "siteFromDensityAltitude",
+          altitude: 1000,
+          densityAltitude: units.fromFeet(5000),
+          temperature: units.fromCelsius(25),
+        },
+        muzzleVelocity: 800,
+        muzzleAltitude: 1000,
+        wind: {
+          kind: "rangeSegmented",
+          segments: [
+            [0, { kind: "clock", speed: 3, hours: 9 }],
+            [250, { kind: "constant", downrange: -1, vertical: 0.5, crossrange: 4 }],
+            [600, { kind: "compass", speed: 6, fromDirection: units.fromDegrees(270), shotAzimuth: units.fromDegrees(0) }],
+          ],
+        },
+        elevation: units.fromMilliradians(4),
+      },
+      meters(100, 9),
+    ),
+
+  metroSiteFixedStep: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: { kind: "constant", dragCoefficient: 0.25 },
+          mass: units.fromGrains(230),
+          diameter: units.fromInches(0.452),
+          formFactor: 1.1,
+        },
+        atmosphere: {
+          kind: "armyStandardMetro",
+          altitude: units.fromFeet(4000),
+          temperature: units.fromFahrenheit(40),
+          pressure: units.fromInchesOfMercury(25.8),
+        },
+        muzzleVelocity: units.fromFeetPerSecond(860),
+        muzzleAltitude: units.fromFeet(4000),
+        wind: { kind: "constant", downrange: 1, vertical: -0.2, crossrange: -2 },
+        integrator: { kind: "fixed", step: 1e-3 },
+        gravity: 9.8,
+        maxSteps: 100000,
+        elevation: units.fromDegrees(0.3),
+      },
+      yards(25, 8),
+    ),
+
+  standardSteep: () =>
+    trajectory(
+      {
+        projectile: {
+          drag: table("monotoneCubic"),
+          ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.2) },
+        },
+        atmosphere: { kind: "standard" },
+        muzzleVelocity: 900,
+        integrator: { kind: "adaptive", relativeTolerance: 1e-8, positionTolerance: 1e-6, velocityTolerance: 1e-6 },
+        elevation: units.fromDegrees(30),
+      },
+      meters(500, 6),
+    ),
+
+  zero: () => zero(rifle, units.fromYards(100), { height: 0.01, windage: -0.005 }),
+  zeroDefaultOffset: () => zero(rifle, 300),
+  zeroRanges: () => zeroRanges({ ...rifle, elevation: units.fromMilliradians(3) }, 1000, 0),
+  zeroRangesOffset: () => zeroRanges({ ...rifle, elevation: units.fromMilliradians(3) }, 600, 0.1),
+  lead: () => lead(rifle, 500, 3),
+
+  air: () => ({
+    standard: airAt({ kind: "standard" }, 2000),
+    site: airAt({ kind: "site", altitude: 500, pressure: 95000, temperature: 295, relativeHumidity: 0.8 }, 1200),
+    metro: airAt({ kind: "armyStandardMetro" }, 300),
+  }),
+
+  convertedBallisticCoefficient: () =>
+    convertBallisticCoefficient(300, table("monotoneCubic"), { kind: "constant", dragCoefficient: 0.3 }, 1.2),
+  dragCoefficient: () => dragCoefficient(table("monotoneCubic"), 0.95),
+
+  muzzleVelocity: () => ({
+    linear: muzzleVelocityAt(
+      {
+        kind: "linear",
+        referenceVelocity: units.fromFeetPerSecond(2800),
+        referenceTemperature: units.fromFahrenheit(59),
+        sensitivity: units.fromFeetPerSecondPerFahrenheit(1.2),
+      },
+      units.fromFahrenheit(90),
+    ),
+    table: muzzleVelocityAt(
+      {
+        kind: "table",
+        points: [
+          [units.fromCelsius(-10), 830],
+          [units.fromCelsius(20), 850],
+          [units.fromCelsius(40), 866],
+        ],
+      },
+      units.fromCelsius(30),
+    ),
+  }),
+};
+
+describe("agreement with the native build", () => {
+  it("covers every scenario of the native reference", () => {
+    expect(Object.keys(scenarios).sort()).toEqual(Object.keys(reference).sort());
+  });
+
+  for (const name of Object.keys(scenarios)) {
+    it(`reproduces ${name} to 1e-12`, () => {
+      const expected = reference[name];
+      expect(expected, `native reference has no ${name}`).toBeDefined();
+      const stats: Comparison = { numbers: 0 };
+      const failures: string[] = [];
+      compare(name, scenarios[name]?.(), expected as Json, stats, failures);
+      expect(failures).toEqual([]);
+      if (typeof expected !== "string") expect(stats.numbers).toBeGreaterThan(0);
+    });
+  }
+});

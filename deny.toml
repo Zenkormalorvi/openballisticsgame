@@ -28,6 +28,9 @@ exceptions = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Path dependencies of unpublished workspace crates (the WebAssembly
+# bindings) need no version.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

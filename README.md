@@ -1,7 +1,7 @@
 # OpenBallistics
 
 OpenBallistics is an exterior ballistics library for small arms, written in
-Rust. It computes point-mass trajectories from a drag model, a ballistic
+Rust and usable from JavaScript and TypeScript through WebAssembly. It computes point-mass trajectories from a drag model, a ballistic
 coefficient and the state of the air, with every equation taken from a cited
 source and every numerical step under error control.
 
@@ -47,6 +47,9 @@ source and every numerical step under error control.
   shooting (inches, yards, feet per second, grains, MOA, milliradians, inches
   of mercury and others).
 - `no_std` support (with `alloc`) and optional `serde` serialization.
+- A JavaScript and TypeScript package (`packages/openballistics`) built on a
+  WebAssembly compilation of the library, for Node and browsers, with the
+  same results as the native build.
 
 ## Installation
 
@@ -58,6 +61,21 @@ openballistics = { git = "https://github.com/apollo-orbit-dev/openballistics" }
 ```
 
 Features: `std` (default) and `serde`.
+
+### JavaScript and TypeScript
+
+The npm package is not yet published. Build it from the repository; this
+needs Rust with the `wasm32-unknown-unknown` target,
+[wasm-pack](https://github.com/rustwasm/wasm-pack) and Node 22.18 or later:
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm ci
+npm run build
+```
+
+The package is in `packages/openballistics` and is an ES module with
+TypeScript type definitions.
 
 ## Quick start
 
@@ -109,6 +127,37 @@ Output:
  200 yd   -78.78 in   735.6 ft/s
 ```
 
+### TypeScript
+
+```ts
+import { type Shot, init, trajectory, units } from "openballistics";
+
+await init();
+
+const shot: Shot = {
+  projectile: {
+    drag: { kind: "table", points: [[0, 0.205], [0.85, 0.205]] },
+    ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.161) },
+    mass: units.fromGrains(230),
+  },
+  atmosphere: { kind: "armyStandardMetro" },
+  muzzleVelocity: units.fromFeetPerSecond(860),
+  elevation: units.fromMoa(12.59),
+  sightHeight: units.fromInches(0.56),
+};
+
+const ranges = Array.from({ length: 9 }, (_, i) => units.fromYards(25 * i));
+for (const point of trajectory(shot, ranges)) {
+  console.log(
+    `${units.toYards(point.range).toFixed(0).padStart(4)} yd  ` +
+      `${units.toInches(point.heightAboveLineOfSight).toFixed(2).padStart(7)} in  ` +
+      `${units.toFeetPerSecond(point.velocity).toFixed(1).padStart(6)} ft/s`,
+  );
+}
+```
+
+The output is the same table as the Rust example above.
+
 ## Core concepts
 
 ### Units
@@ -116,6 +165,11 @@ Output:
 Public functions take and return unit types such as `Length`, `Velocity` and
 `Angle`, never bare numbers with an implied unit. Values are stored in SI.
 Conversion factors are exact where an exact definition exists (NIST SP 811).
+
+In JavaScript every number passed to or returned by the package is in SI
+units (metres, seconds, kilograms, radians, kelvin, pascals). The `units`
+helpers (`units.fromYards`, `units.toInches`, `units.fromMoa` and so on) use
+the same factors as the Rust types.
 
 ### Drag models and ballistic coefficients
 
@@ -154,6 +208,19 @@ and windage is horizontal. The bore elevation and windage are angles from
 the line of sight in the rifle's own frame, so they turn with the cant.
 `Shot::zero` finds them for a given zero distance.
 
+### JavaScript and TypeScript API
+
+Call `init()` once and await it; it loads the WebAssembly module (from the
+package's own files in Node, by `fetch` elsewhere, or from a URL or bytes
+you pass). Inputs and results are plain objects: a shot describes the
+projectile, atmosphere, wind, sight geometry and integrator, and
+`trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`,
+`convertBallisticCoefficient` and `muzzleVelocityAt` mirror the Rust
+functions. Errors are thrown as `OpenBallisticsError` subclasses
+(`InvalidInputError`, `OutOfRangeError`, `ConvergenceError`,
+`TrajectoryError`) with a stable `kind` and the error's fields in `details`.
+Unknown or misspelled fields in an input object are rejected.
+
 ## Examples
 
 See [`crates/openballistics/examples`](crates/openballistics/examples). Run
@@ -162,6 +229,18 @@ one with:
 ```sh
 cargo run --example pistol_trajectory
 ```
+
+TypeScript examples are in [`examples/typescript`](examples/typescript),
+after building the package:
+
+```sh
+node examples/typescript/quick-start.ts
+npm run check-bundle --workspace openballistics-examples
+```
+
+The second command bundles `browser.ts` for the browser with esbuild,
+emitting the WebAssembly file as an asset, and checks that the bundle runs;
+serve `examples/typescript` and open `browser.html` to run it in a browser.
 
 ## Accuracy and validation
 
@@ -178,6 +257,9 @@ cargo run --example pistol_trajectory
 - The default integrator tolerance is tested against a much tighter reference
   and shown to keep integration error more than 100 times below the effect of
   a 1 ft/s change in muzzle velocity.
+- The WebAssembly build, called through the JavaScript package, is checked
+  against the native build on a set of scenarios covering every input kind;
+  results agree to 1e-12 relative.
 - Independent review of every numerical change.
 
 ## Limitations
@@ -207,4 +289,5 @@ the result, those changed files must be made available under the same license.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). API documentation is built with
-`cargo doc --open`.
+`cargo doc --open`; the TypeScript package documents every export in its
+type definitions.

@@ -1,0 +1,53 @@
+{
+  "name": "openballistics",
+  "version": "0.1.0",
+  "description": "Exterior ballistics solver for small arms, compiled to WebAssembly",
+  "license": "MPL-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/apollo-orbit-dev/openballistics.git",
+    "directory": "packages/openballistics"
+  },
+  "keywords": [
+    "ballistics",
+    "trajectory",
+    "physics",
+    "simulation",
+    "webassembly"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./openballistics_wasm_bg.wasm": "./wasm/openballistics_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist/",
+    "wasm/openballistics_wasm.js",
+    "wasm/openballistics_wasm.d.ts",
+    "wasm/openballistics_wasm_bg.wasm",
+    "wasm/openballistics_wasm_bg.wasm.d.ts"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build:wasm": "wasm-pack build ../../crates/openballistics-wasm --target web --release --out-dir ../../packages/openballistics/wasm --no-pack",
+    "build:ts": "tsc -p tsconfig.build.json",
+    "build": "npm run build:wasm && npm run build:ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  }
+}
