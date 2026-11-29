@@ -15,8 +15,10 @@ import {
   type ProjectileGeometry,
   REPORT_MACH_NUMBERS,
   estimateDrag,
+  estimatedDragTable,
   init,
   trajectory,
+  unverifiedMachBand,
 } from "../src/index.js";
 
 beforeAll(() => init());
@@ -67,17 +69,12 @@ describe("estimateDrag", () => {
     });
   });
 
-  it("drives a trajectory through a drag table of the totals", () => {
-    const estimate = estimateDrag(M549, REPORT_MACH_NUMBERS);
-    const points = estimate.components.map((c) => [c.mach, c.total] as [number, number]);
+  it("drives a trajectory through a supersonic drag table", () => {
+    const supersonic = REPORT_MACH_NUMBERS.filter((m) => m > 1);
+    const drag = estimatedDragTable(M549, supersonic);
     const table = trajectory(
       {
-        projectile: {
-          drag: { kind: "table", points },
-          mass: 43.5,
-          diameter: 0.155,
-          formFactor: 1,
-        },
+        projectile: { drag, mass: 43.5, diameter: 0.155, formFactor: 1 },
         atmosphere: { kind: "standard" },
         muzzleVelocity: 800,
         elevation: 0.01,
@@ -85,6 +82,40 @@ describe("estimateDrag", () => {
       [0, 1000],
     );
     expect(table[1]!.velocity).toBeLessThan(800);
+  });
+
+  it("refuses a drag table across the unverified band unless asked", () => {
+    const error = thrown(() => estimatedDragTable(M549, REPORT_MACH_NUMBERS));
+    expect(error).toBeInstanceOf(OutOfRangeError);
+    expect((error as OutOfRangeError).kind).toBe("DragTableSpansUnverifiedBand");
+    const bridged = estimatedDragTable(M549, REPORT_MACH_NUMBERS, {
+      interpolation: "linear",
+      interpolateUnverifiedBand: true,
+    });
+    expect(bridged.kind).toBe("table");
+    if (bridged.kind !== "table") throw new Error("wrong kind");
+    expect(bridged.points.length).toBe(24);
+    expect(bridged.interpolation).toBe("linear");
+  });
+
+  it("reports the unverified band", () => {
+    const band = unverifiedMachBand(M549);
+    expect(band[0]).toBe(1);
+    // 1 + 0.37 τ^1.85 with τ = (1 − 0.09)/3.01.
+    expect(Math.abs(band[1] - (1 + 0.37 * (0.91 / 3.01) ** 1.85))).toBeLessThan(1e-12);
+    expect(estimateDrag(M549, [2]).unverifiedMachBand).toEqual(band);
+  });
+
+  it("treats a zero-length boattail with a cylinder base as none", () => {
+    const { boattailLength: _l, baseDiameter: _d, ...plain } = M549;
+    const none = estimateDrag({ ...M549, boattailLength: 0, baseDiameter: 1 }, [2]);
+    expect(none.components).toEqual(estimateDrag(plain, [2]).components);
+  });
+
+  it("refuses noses blunter than a hemisphere", () => {
+    const error = thrown(() => estimateDrag({ ...M549, noseLength: 0.45, meplatDiameter: 0 }, [2]));
+    expect(error).toBeInstanceOf(InvalidInputError);
+    expect((error as InvalidInputError).kind).toBe("InvalidParameter");
   });
 
   it("reports the source program's warnings", () => {

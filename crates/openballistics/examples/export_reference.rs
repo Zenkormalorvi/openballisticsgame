@@ -681,6 +681,16 @@ fn main() -> Result<(), Error> {
         json!({
             "shell": estimate_json(&estimate_drag(&shell, &REPORT_MACH_NUMBERS)?),
             "flared": estimate_json(&estimate_drag(&flared, &[0.55, 0.93, 1.0, 1.3, 2.7, 4.6])?),
+            "shellTable": estimate_drag(&shell, &REPORT_MACH_NUMBERS)?
+                .drag_table_interpolating_unverified_band(Interpolation::Linear)?
+                .points()
+                .map(|(m, c)| json!([m, c]))
+                .collect::<Vec<_>>(),
+            "flaredSupersonicTable": estimate_drag(&flared, &[1.3, 2.7, 4.6])?
+                .drag_table(Interpolation::MonotoneCubic)?
+                .points()
+                .map(|(m, c)| json!([m, c]))
+                .collect::<Vec<_>>(),
         }),
     );
 
@@ -1078,5 +1088,6 @@ fn estimate_json(estimate: &DragEstimate) -> Value {
             DragEstimateWarning::BoattailTooLongOrSteep => "boattailTooLongOrSteep",
             _ => "other",
         }).collect::<Vec<_>>(),
+        "unverifiedMachBand": [estimate.unverified_mach_band().0, estimate.unverified_mach_band().1],
     })
 }

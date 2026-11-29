@@ -681,3 +681,44 @@ fn drag_estimate_equals_the_core_result() {
     assert_eq!(object.mach, Some(1.01));
     assert_eq!(object.min, Some(1.0));
 }
+
+#[test]
+fn estimated_drag_table_guards_the_unverified_band() {
+    use openballistics_wasm::input::{EstimatedDragTableOptions, ProjectileGeometryInput};
+
+    let geometry: ProjectileGeometryInput = read(
+        r#"{ "referenceDiameter": 0.00569, "totalLength": 5.48, "noseLength": 3.0,
+             "headshape": 0.5, "boundaryLayer": "laminarTurbulent",
+             "boattailLength": 1.0, "baseDiameter": 0.754 }"#,
+    )
+    .unwrap();
+    let band = api::unverified_mach_band(&geometry).unwrap();
+    assert_eq!(band[0], 1.0);
+    let spanning = [0.9, 1.0, 1.1, 2.0];
+    let error =
+        api::estimated_drag_table(&geometry, &spanning, EstimatedDragTableOptions::default())
+            .unwrap_err();
+    let object = ErrorObject::from(&error);
+    assert_eq!(object.kind, "DragTableSpansUnverifiedBand");
+    assert_eq!(object.max, Some(band[1]));
+    let options: EstimatedDragTableOptions =
+        read(r#"{ "interpolation": "linear", "interpolateUnverifiedBand": true }"#).unwrap();
+    let table = api::estimated_drag_table(&geometry, &spanning, options).unwrap();
+    assert_eq!(table.kind, "table");
+    assert_eq!(table.interpolation, "linear");
+    assert_eq!(table.points.len(), 4);
+    let one_side =
+        api::estimated_drag_table(&geometry, &[1.1, 2.0], EstimatedDragTableOptions::default())
+            .unwrap();
+    assert_eq!(one_side.interpolation, "monotoneCubic");
+
+    // A zero-length boattail with a cylinder base means no boattail, as in
+    // the core and its serde form.
+    let none: ProjectileGeometryInput = read(
+        r#"{ "referenceDiameter": 0.00569, "totalLength": 5.48, "noseLength": 3.0,
+             "headshape": 0.5, "boundaryLayer": "laminarTurbulent",
+             "boattailLength": 0, "baseDiameter": 1 }"#,
+    )
+    .unwrap();
+    assert!(api::estimate_drag(&none, &[2.0]).is_ok());
+}

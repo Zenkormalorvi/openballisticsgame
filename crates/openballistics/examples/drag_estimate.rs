@@ -48,8 +48,12 @@ fn main() -> Result<(), openballistics::Error> {
     }
 
     // The estimated curve as the projectile's own drag table (form
-    // factor 1).
-    let drag = estimate.drag_table(Interpolation::MonotoneCubic)?;
+    // factor 1). This shot stays supersonic (above Mach 1.4) over its
+    // 600 m, so the table uses only the points at or above the band's
+    // upper end: a table spanning the band would fill it by interpolation
+    // rather than by the method, which `drag_table` refuses.
+    let supersonic: Vec<f64> = mach.iter().copied().filter(|&m| m >= band_high).collect();
+    let drag = estimate_drag(&geometry, &supersonic)?.drag_table(Interpolation::MonotoneCubic)?;
     let projectile =
         Projectile::from_mass_and_diameter(drag, Mass::from_grams(3.6), diameter, 1.0)?;
     let shot = Shot::new(

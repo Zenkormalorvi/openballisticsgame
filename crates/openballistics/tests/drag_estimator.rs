@@ -339,6 +339,7 @@ fn rejects_geometry_outside_the_valid_ranges() {
     assert!(body.with_boattail(2.0, 0.7).is_ok());
     assert!(invalid(body.with_boattail(2.01, 0.7)));
     assert!(invalid(body.with_boattail(0.0, 0.7)));
+    assert!(body.with_boattail(0.0, 1.0).is_ok());
     assert!(invalid(body.with_boattail(1.0, 0.0)));
     assert!(invalid(body.with_meplat_diameter(1.0)));
     assert!(invalid(body.with_meplat_diameter(-0.01)));
@@ -409,7 +410,13 @@ fn warns_where_the_report_prints_warnings() {
 
 #[test]
 fn drag_table_drives_the_estimated_curve() {
-    let estimate = estimate_drag(&m549(), &REPORT_MACH_NUMBERS).unwrap();
+    // Supersonic points only: all at or above the band's upper end.
+    let mach: Vec<f64> = REPORT_MACH_NUMBERS
+        .iter()
+        .copied()
+        .filter(|&m| m > 1.0)
+        .collect();
+    let estimate = estimate_drag(&m549(), &mach).unwrap();
     let table = estimate.drag_table(Interpolation::Linear).unwrap();
     for c in estimate.components() {
         assert_eq!(
@@ -417,11 +424,134 @@ fn drag_table_drives_the_estimated_curve() {
             c.total.to_bits()
         );
     }
-    assert_eq!(table.mach_range(), (0.5, 4.0));
+    assert_eq!(table.mach_range(), (1.1, 4.0));
+    // Subsonic points only (Mach 1 itself is outside the band).
+    let below = estimate_drag(&m549(), &[0.5, 0.8, 1.0]).unwrap();
+    assert!(below.drag_table(Interpolation::Linear).is_ok());
     // Out of order Mach numbers cannot form a table.
     let unordered = estimate_drag(&m549(), &[2.0, 1.5]).unwrap();
     assert!(matches!(
         unordered.drag_table(Interpolation::Linear),
         Err(Error::InvalidDragTable { .. })
+    ));
+}
+
+#[test]
+fn drag_table_refuses_to_bridge_the_unverified_band() {
+    let estimate = estimate_drag(&m549(), &REPORT_MACH_NUMBERS).unwrap();
+    let band = m549().unverified_mach_band();
+    assert_eq!(estimate.unverified_mach_band(), band);
+    match estimate.drag_table(Interpolation::MonotoneCubic) {
+        Err(Error::DragTableSpansUnverifiedBand { min, max }) => {
+            assert_eq!((min, max), band);
+        }
+        other => panic!("expected DragTableSpansUnverifiedBand, got {other:?}"),
+    }
+    // The explicit method bridges it: inside the band the value is the
+    // linear interpolation between Mach 1.0 and 1.1.
+    let table = estimate
+        .drag_table_interpolating_unverified_band(Interpolation::Linear)
+        .unwrap();
+    let c = estimate.components();
+    let (at_1, at_1_1) = (c[9].total, c[10].total);
+    let mid = table.drag_coefficient(1.02).unwrap();
+    assert!((mid - (at_1 + 0.2 * (at_1_1 - at_1))).abs() < 1e-15);
+}
+
+#[test]
+fn refuses_noses_blunter_than_a_hemisphere() {
+    let nose = |ln: f64, dm: f64| {
+        let g = ProjectileGeometry::new(
+            Length::from_millimeters(9.0),
+            1.5,
+            ln,
+            1.0,
+            BoundaryLayer::TurbulentTurbulent,
+        )
+        .unwrap()
+        .with_meplat_diameter(dm)
+        .unwrap();
+        estimate_drag(&g, &[0.8, 3.0])
+    };
+    // Hemisphere, τ = 2: allowed by the report (p. 26), with the warning.
+    assert_eq!(
+        nose(0.5, 0.0).unwrap().warnings(),
+        &[DragEstimateWarning::NoseTooShortOrBlunt]
+    );
+    // τ = 0.7/0.4 = 1.75 with a meplat: allowed.
+    assert!(nose(0.4, 0.3).is_ok());
+    for (ln, dm) in [(0.49, 0.0), (0.01, 0.0), (0.3, 0.3)] {
+        assert!(
+            matches!(nose(ln, dm), Err(Error::InvalidParameter { .. })),
+            "L_N {ln}, d_M {dm}"
+        );
+    }
+}
+
+#[test]
+fn refuses_degenerate_bodies_instead_of_non_finite_results() {
+    // τ ≈ 1, but a body 2e-7 calibres long: Re far below 1.
+    let g = ProjectileGeometry::new(
+        Length::from_millimeters(4.0),
+        2e-7,
+        2e-7,
+        0.0,
+        BoundaryLayer::LaminarTurbulent,
+    )
+    .unwrap()
+    .with_meplat_diameter(1.0 - 2e-7)
+    .unwrap();
+    assert!(matches!(
+        estimate_drag(&g, &[0.5, 0.95, 1.0]),
+        Err(Error::InvalidParameter {
+            parameter: "Reynolds number",
+            ..
+        })
+    ));
+    // Every accepted geometry gives finite components: a sweep over the
+    // allowed extremes.
+    for &(d, lt, ln, rtr, dm) in &[
+        (4.0, 0.5, 0.5, 1.0, 0.0),
+        (400.0, 20.0, 10.0, 0.0, 0.0),
+        (4.0, 0.6, 0.06, 0.5, 0.88),
+        (4.0, 1.0, 0.5, 0.0, 0.99),
+    ] {
+        let g = ProjectileGeometry::new(
+            Length::from_millimeters(d),
+            lt,
+            ln,
+            rtr,
+            BoundaryLayer::LaminarTurbulent,
+        )
+        .unwrap()
+        .with_meplat_diameter(dm)
+        .unwrap();
+        let (_, high) = g.unverified_mach_band();
+        let mach: Vec<f64> = (0..=450)
+            .map(|i| 0.5 + 0.01 * f64::from(i))
+            .filter(|&m| m <= 1.0 || m >= high)
+            .collect();
+        if let Ok(estimate) = estimate_drag(&g, &mach) {
+            for c in estimate.components() {
+                assert!(c.total.is_finite() && c.head.is_finite() && c.skin_friction.is_finite());
+            }
+        }
+    }
+}
+
+#[test]
+fn zero_length_boattail_with_cylinder_base_means_none() {
+    let body = ProjectileGeometry::new(
+        Length::from_millimeters(7.82),
+        4.0,
+        2.0,
+        0.8,
+        BoundaryLayer::LaminarTurbulent,
+    )
+    .unwrap();
+    assert_eq!(body.with_boattail(0.0, 1.0).unwrap(), body);
+    assert!(matches!(
+        body.with_boattail(0.0, 0.9),
+        Err(Error::InvalidParameter { .. })
     ));
 }

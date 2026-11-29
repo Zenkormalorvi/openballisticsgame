@@ -312,6 +312,8 @@ pub struct DragEstimateOutput {
     /// Warnings: `noseTooShortOrBlunt`, `boattailTooLongOrSteep`, or
     /// `other` for a kind added to the core after this binding.
     pub warnings: Vec<&'static str>,
+    /// The open interval of Mach numbers left out, `[min, max]`.
+    pub unverified_mach_band: [f64; 2],
 }
 
 impl From<&DragEstimate> for DragEstimateOutput {
@@ -331,6 +333,23 @@ impl From<&DragEstimate> for DragEstimateOutput {
                     _ => "other",
                 })
                 .collect(),
+            unverified_mach_band: {
+                let (min, max) = e.unverified_mach_band();
+                [min, max]
+            },
         }
     }
+}
+
+/// A drag table built from a drag estimate, in the shape of the `table`
+/// drag model input.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragTableOutput {
+    /// Always `table`.
+    pub kind: &'static str,
+    /// The `[mach, dragCoefficient]` points.
+    pub points: Vec<(f64, f64)>,
+    /// `monotoneCubic` or `linear`.
+    pub interpolation: &'static str,
 }

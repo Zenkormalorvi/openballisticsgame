@@ -228,6 +228,16 @@ pub enum Error {
         /// Upper end of the excluded open interval.
         max: f64,
     },
+    /// A drag table was requested from a drag estimate whose Mach numbers
+    /// lie on both sides of the estimator's unverified band, so the table
+    /// would fill the band by interpolation rather than by the method (see
+    /// [`crate::estimation::DragEstimate::drag_table`]).
+    DragTableSpansUnverifiedBand {
+        /// Lower end of the unverified open interval of Mach numbers.
+        min: f64,
+        /// Upper end of the unverified open interval of Mach numbers.
+        max: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -260,6 +270,10 @@ impl fmt::Display for Error {
             Self::DragEstimateMachUnverified { mach, min, max } => write!(
                 f,
                 "Mach number {mach} lies in the band ({min}, {max}) where the drag estimator's supersonic head drag could not be verified; choose Mach numbers outside it"
+            ),
+            Self::DragTableSpansUnverifiedBand { min, max } => write!(
+                f,
+                "the drag estimate has Mach numbers on both sides of the unverified band ({min}, {max}), so a table would interpolate across it; estimate only on one side, or use drag_table_interpolating_unverified_band to accept the interpolation"
             ),
             Self::GravityHeightOutOfRange {
                 height_m,

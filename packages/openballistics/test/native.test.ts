@@ -18,6 +18,7 @@ import {
   type DragModel,
   type Interpolation,
   type Observation,
+  type ProjectileGeometry,
   type Shot,
   type UncertaintyAnalysis,
   type SpinProperties,
@@ -29,6 +30,7 @@ import {
   convertBallisticCoefficient,
   dragCoefficient,
   estimateDrag,
+  estimatedDragTable,
   REPORT_MACH_NUMBERS,
   errorBudget,
   fitTruing,
@@ -234,6 +236,29 @@ const coefficients: AerodynamicCoefficients = {
   magnusMoment: -0.2,
 };
 
+const DRAG_SHELL: ProjectileGeometry = {
+  referenceDiameter: 0.155,
+  totalLength: 5.65,
+  noseLength: 3.01,
+  headshape: 0.5,
+  boundaryLayer: "turbulentTurbulent",
+  boattailLength: 0.58,
+  baseDiameter: 0.848,
+  meplatDiameter: 0.09,
+  bandDiameter: 1.02,
+};
+
+const DRAG_FLARED: ProjectileGeometry = {
+  referenceDiameter: 0.0127,
+  totalLength: 3.25,
+  noseLength: 0.967,
+  headshape: 0.3,
+  boundaryLayer: "laminarTurbulent",
+  boattailLength: 1.18,
+  baseDiameter: 1.63,
+  meplatDiameter: 0.2,
+};
+
 /** Each scenario computes the value the Rust example prints under its name. */
 const scenarios: Record<string, () => unknown> = {
   version: () => VERSION,
@@ -437,33 +462,15 @@ const scenarios: Record<string, () => unknown> = {
   },
 
   dragEstimate: () => ({
-    shell: estimateDrag(
-      {
-        referenceDiameter: 0.155,
-        totalLength: 5.65,
-        noseLength: 3.01,
-        headshape: 0.5,
-        boundaryLayer: "turbulentTurbulent",
-        boattailLength: 0.58,
-        baseDiameter: 0.848,
-        meplatDiameter: 0.09,
-        bandDiameter: 1.02,
-      },
-      REPORT_MACH_NUMBERS,
-    ),
-    flared: estimateDrag(
-      {
-        referenceDiameter: 0.0127,
-        totalLength: 3.25,
-        noseLength: 0.967,
-        headshape: 0.3,
-        boundaryLayer: "laminarTurbulent",
-        boattailLength: 1.18,
-        baseDiameter: 1.63,
-        meplatDiameter: 0.2,
-      },
-      [0.55, 0.93, 1.0, 1.3, 2.7, 4.6],
-    ),
+    shell: estimateDrag(DRAG_SHELL, REPORT_MACH_NUMBERS),
+    flared: estimateDrag(DRAG_FLARED, [0.55, 0.93, 1.0, 1.3, 2.7, 4.6]),
+    shellTable: (
+      estimatedDragTable(DRAG_SHELL, REPORT_MACH_NUMBERS, {
+        interpolation: "linear",
+        interpolateUnverifiedBand: true,
+      }) as { points: unknown }
+    ).points,
+    flaredSupersonicTable: (estimatedDragTable(DRAG_FLARED, [1.3, 2.7, 4.6]) as { points: unknown }).points,
   }),
 
   linearStability: () => ({

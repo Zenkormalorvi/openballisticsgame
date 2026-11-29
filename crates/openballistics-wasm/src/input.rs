@@ -1313,7 +1313,8 @@ pub struct ProjectileGeometryInput {
     pub headshape: f64,
     /// Boundary-layer assumption.
     pub boundary_layer: BoundaryLayerInput,
-    /// Boattail length, calibres (with `baseDiameter`).
+    /// Boattail length, calibres (with `baseDiameter`). A length of 0 with
+    /// a base diameter of 1 means no boattail, as in the core.
     #[serde(default)]
     pub boattail_length: Option<f64>,
     /// Base diameter, calibres (with `boattailLength`).
@@ -1365,4 +1366,17 @@ impl ProjectileGeometryInput {
         }
         Ok(geometry)
     }
+}
+
+/// Options for building a drag table from a drag estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EstimatedDragTableOptions {
+    /// The interpolation method.
+    #[serde(default)]
+    pub interpolation: InterpolationInput,
+    /// Interpolate across the unverified Mach band instead of refusing a
+    /// table with points on both sides of it.
+    #[serde(default)]
+    pub interpolate_unverified_band: bool,
 }

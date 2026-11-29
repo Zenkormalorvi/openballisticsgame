@@ -252,12 +252,31 @@ The method is an empirical correlation for zero yaw, using sea-level air
 at 15 °C for the Reynolds number. The report states its 1σ error as about
 3 % at supersonic speeds, up to 11 % near Mach 0.95, and about 6 % at
 subsonic speeds, and its range as Mach 0.5 to 5 and diameters 4 to
-400 mm; inputs outside these are refused. Mach numbers in a narrow band
-just above Mach 1 (from 1 to 1 + 0.37 τ^1.85, where τ is the nose
-thickness ratio) are also refused, because the method's head drag there
-could not be verified against the report. `DragEstimate::drag_table` turns
-the estimate into a drag table for a trajectory; the estimate's
-uncertainty carries into the result.
+400 mm; inputs outside these are refused. Its published checks end at
+Mach 4 (the supersonic head-drag fit covers Mach 1 to 4), so estimates
+between Mach 4 and 5 are inside the stated range but unchecked. Noses
+blunter than a hemisphere (thickness ratio τ = (1 − meplat)/nose length
+above 2) are refused.
+
+Mach numbers in the band from 1 to 1 + 0.37 τ^1.85 are also refused,
+because the method's head drag there could not be verified against the
+report. The band widens quickly with nose bluntness:
+
+| Nose | τ | Band upper end (Mach) |
+|---|---|---|
+| Long secant ogive (L_N 3.2, meplat 0.05 cal) | 0.30 | 1.039 |
+| 5.56 mm BRL-1 (L_N 3.0, pointed) | 0.33 | 1.048 |
+| 0.30-in match bullet (L_N 2.4, meplat 0.06) | 0.39 | 1.065 |
+| Ball-type bullet (L_N 1.9, meplat 0.1) | 0.47 | 1.093 |
+| Blunt cone (L_N 0.97, meplat 0.2) | 0.83 | 1.261 |
+| Round-nose pistol bullet (L_N 0.6, meplat 0.3) | 1.17 | 1.492 |
+| Hemisphere (L_N 0.5) | 2.00 | 2.334 |
+
+`DragEstimate::drag_table` turns the estimate into a drag table for a
+trajectory. It refuses points on both sides of the band, which would fill
+the band by interpolation rather than by the method;
+`drag_table_interpolating_unverified_band` accepts that explicitly. The
+estimate's uncertainty carries into the trajectory.
 
 ### Atmosphere
 
@@ -364,6 +383,7 @@ package's own files in Node, by `fetch` elsewhere, or from a URL or bytes
 you pass). Inputs and results are plain objects: a shot describes the
 projectile, atmosphere, wind, sight geometry and integrator, and
 `trajectory`, `zero`, `zeroRanges`, `lead`, `airAt`, `dragCoefficient`, `estimateDrag`,
+`estimatedDragTable`, `unverifiedMachBand`,
 `convertBallisticCoefficient`, `muzzleVelocityAt`, `linearStability`,
 `linearStabilityFromParameters`, `aerodynamicJump`, `fitTruing`,
 `ballisticCoefficientFromVelocities`, `monteCarlo`, `sensitivities`,

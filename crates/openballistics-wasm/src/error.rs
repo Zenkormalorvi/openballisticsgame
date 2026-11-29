@@ -180,6 +180,12 @@ impl From<&BindingError> for ErrorObject {
                 max: Some(max),
                 ..base
             },
+            Error::DragTableSpansUnverifiedBand { min, max } => Self {
+                kind: "DragTableSpansUnverifiedBand",
+                min: Some(min),
+                max: Some(max),
+                ..base
+            },
             Error::AltitudeOutOfRange {
                 altitude_m,
                 min_m,

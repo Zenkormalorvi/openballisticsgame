@@ -39,9 +39,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use crate::analysis::{AnalysisInput, ConfigurationInput, TruingInput, VelocityAtInput};
 use crate::error::{BindingError, ErrorObject};
 use crate::input::{
-    AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
-    ProjectileGeometryInput, ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
-    describe,
+    AtmosphereInput, CoefficientsInput, DragInput, EstimatedDragTableOptions,
+    MuzzleConditionsInput, MuzzleVelocityInput, ProjectileGeometryInput, ShotInput, SpinInput,
+    StabilityParametersInput, ZeroOffsetInput, describe,
 };
 use crate::value::Value;
 
@@ -184,6 +184,41 @@ pub fn estimate_drag_js(geometry: JsValue, mach_numbers: JsValue) -> Result<JsVa
     let geometry: ProjectileGeometryInput = from_js("geometry", geometry)?;
     let mach_numbers: alloc::vec::Vec<f64> = from_js("machNumbers", mach_numbers)?;
     to_js(api::estimate_drag(&geometry, &mach_numbers))
+}
+
+/// The open interval of Mach numbers `[min, max]` the drag estimator
+/// leaves out for a geometry. See
+/// `openballistics::estimation::ProjectileGeometry::unverified_mach_band`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = unverifiedMachBand)]
+pub fn unverified_mach_band_js(geometry: JsValue) -> Result<JsValue, JsValue> {
+    let geometry: ProjectileGeometryInput = from_js("geometry", geometry)?;
+    to_js(api::unverified_mach_band(&geometry))
+}
+
+/// A drag table (a `table` drag model object) of the estimated total drag
+/// coefficients. See `openballistics::estimation::DragEstimate::drag_table`.
+///
+/// # Errors
+///
+/// Throws an error object for invalid input or any core error.
+#[wasm_bindgen(js_name = estimatedDragTable)]
+pub fn estimated_drag_table_js(
+    geometry: JsValue,
+    mach_numbers: JsValue,
+    options: JsValue,
+) -> Result<JsValue, JsValue> {
+    let geometry: ProjectileGeometryInput = from_js("geometry", geometry)?;
+    let mach_numbers: alloc::vec::Vec<f64> = from_js("machNumbers", mach_numbers)?;
+    let options: EstimatedDragTableOptions = if options.is_undefined() || options.is_null() {
+        EstimatedDragTableOptions::default()
+    } else {
+        from_js("options", options)?
+    };
+    to_js(api::estimated_drag_table(&geometry, &mach_numbers, options))
 }
 
 /// The muzzle velocity (m/s) at a propellant temperature (K).

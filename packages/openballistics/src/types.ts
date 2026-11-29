@@ -1048,7 +1048,8 @@ export interface ProjectileGeometry {
   readonly boundaryLayer: BoundaryLayer;
   /**
    * Boattail (or flare) length L_BT, calibres: positive and at most
-   * `totalLength − noseLength`. Give together with `baseDiameter`.
+   * `totalLength − noseLength`. Give together with `baseDiameter`. A
+   * length of 0 with a base diameter of 1 means no boattail.
    */
   readonly boattailLength?: number;
   /** Base diameter d_B, calibres: positive. Give with `boattailLength`. */
@@ -1102,4 +1103,23 @@ export interface DragEstimate {
   readonly components: readonly DragComponents[];
   /** Warnings for the geometry, if any. */
   readonly warnings: readonly DragEstimateWarning[];
+  /**
+   * The open interval of Mach numbers `[min, max]` left out (min is 1;
+   * see {@link estimateDrag}).
+   */
+  readonly unverifiedMachBand: readonly [number, number];
+}
+
+/** Options for {@link estimatedDragTable}. */
+export interface EstimatedDragTableOptions {
+  /** Interpolation between the estimated points (default `"monotoneCubic"`). */
+  readonly interpolation?: Interpolation;
+  /**
+   * Accept points on both sides of the unverified band, so that the table
+   * fills the band by interpolation rather than by the method (default
+   * `false`: such a table is refused). The interpolated values inside the
+   * band can differ from the true drag by much more than the method's
+   * stated uncertainty, because the band contains the transonic peak.
+   */
+  readonly interpolateUnverifiedBand?: boolean;
 }

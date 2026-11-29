@@ -59,6 +59,32 @@
 //! the method reproduces the report's three published outputs to their
 //! printed precision.
 //!
+//! The band is 1 < M < 1 + 0.37·τ^1.85, with τ = (1 − d_M)/L_N the nose
+//! thickness ratio. Its width grows quickly with nose bluntness:
+//!
+//! | Nose | L_N (cal) | d_M (cal) | τ | Band upper end |
+//! |---|---|---|---|---|
+//! | Long secant ogive (VLD-like) | 3.2 | 0.05 | 0.297 | 1.039 |
+//! | BRL-1 (report, p. 26) | 3.0 | 0 | 0.333 | 1.048 |
+//! | 0.30-in match bullet | 2.4 | 0.06 | 0.392 | 1.065 |
+//! | 7.62 mm ball-like | 1.9 | 0.1 | 0.474 | 1.093 |
+//! | Minuteman model (report, p. 28) | 0.967 | 0.2 | 0.827 | 1.261 |
+//! | Round-nose pistol bullet | 0.6 | 0.3 | 1.167 | 1.492 |
+//! | Hemisphere | 0.5 | 0 | 2 | 2.334 |
+//!
+//! [`DragEstimate::drag_table`] refuses to build a table whose points lie
+//! on both sides of the band, because the table would then interpolate
+//! across it; [`DragEstimate::drag_table_interpolating_unverified_band`]
+//! does so explicitly.
+//!
+//! # Range of the published checks
+//!
+//! The report states the method valid to Mach 5, and estimates up to 5 are
+//! given, but its published outputs end at Mach 4 and the supersonic
+//! head-drag fit (Eq. 2) was made over Mach 1 to 4 (p. 13). Values between
+//! Mach 4 and 5 are inside the stated range but beyond the published
+//! checks.
+//!
 //! Results are approximate simulations. Verify them independently before
 //! any real-world use.
 
@@ -80,6 +106,13 @@ pub const REPORT_MACH_NUMBERS: [f64; 24] = [
     0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 0.925, 0.95, 0.975, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8,
     2.0, 2.2, 2.5, 3.0, 3.5, 4.0,
 ];
+
+/// Largest nose thickness ratio τ = (1 − d_M)/L_N accepted. The head-drag
+/// fit (Eq. 2) was made for thickness ratios below 2 (ARBRL-TR-02293,
+/// p. 13), and the report allows a hemispherical nose (L_N = 1/2,
+/// d_M = 0, τ = 2) to be run, with a warning (p. 26); blunter noses are
+/// refused.
+pub const MAX_THICKNESS_RATIO: f64 = 2.0;
 
 /// Lowest Mach number of the method's stated validity range
 /// (ARBRL-TR-02293, p. 10).
@@ -186,6 +219,10 @@ impl ProjectileGeometry {
     /// - `total_length` L_T, calibres: finite, at least the nose length.
     /// - `nose_length` L_N, calibres: finite and positive. For a nose with
     ///   a meplat this is the actual (truncated) length.
+    ///   [`estimate_drag`] also requires the nose thickness ratio
+    ///   (1 − d_M)/L_N to be at most [`MAX_THICKNESS_RATIO`] (2, a
+    ///   hemisphere); it is checked there because it also depends on the
+    ///   meplat diameter.
     /// - `headshape` R_T/R: the radius of the tangent ogive of the same
     ///   length divided by the actual ogive radius; 0 for a cone, 1 for a
     ///   tangent ogive, between for secant ogives, which is the range the
@@ -251,6 +288,11 @@ impl ProjectileGeometry {
     ///   behind the nose (L_T − L_N).
     /// - `base_diameter` d_B, calibres: finite and positive.
     ///
+    /// A length of exactly 0 with a base diameter of exactly 1 means no
+    /// boattail and is accepted (it is how a body without one is
+    /// described, ARBRL-TR-02293, p. 26); any other zero-length boattail is
+    /// refused.
+    ///
     /// The base-pressure correlation rests on data with boattails up to
     /// 1.5 calibres and base diameters down to 0.65 calibre (p. 22);
     /// outside that the estimate carries
@@ -260,6 +302,13 @@ impl ProjectileGeometry {
     ///
     /// Returns [`Error::InvalidParameter`] if a value is outside its range.
     pub fn with_boattail(mut self, length: f64, base_diameter: f64) -> Result<Self, Error> {
+        #[allow(clippy::float_cmp)]
+        let none = length == 0.0 && base_diameter == 1.0;
+        if none {
+            self.boattail_length = 0.0;
+            self.base_diameter = 1.0;
+            return Ok(self);
+        }
         if !(length.is_finite() && length > 0.0 && length <= self.total_length - self.nose_length) {
             return Err(invalid(
                 "boattail length",
@@ -284,6 +333,8 @@ impl ProjectileGeometry {
     ///
     /// A meplat wider than 0.5 calibre gives
     /// [`DragEstimateWarning::NoseTooShortOrBlunt`].
+    /// [`estimate_drag`] refuses a nose thickness ratio (1 − d_M)/L_N above
+    /// [`MAX_THICKNESS_RATIO`].
     ///
     /// # Errors
     ///
@@ -433,20 +484,7 @@ impl TryFrom<ProjectileGeometryData> for ProjectileGeometry {
         )?
         .with_meplat_diameter(data.meplat_diameter)?
         .with_band_diameter(data.band_diameter)?;
-        // A zero boattail length means no boattail, which requires the
-        // base diameter of the cylinder (exactly 1 calibre).
-        if data.boattail_length == 0.0 {
-            #[allow(clippy::float_cmp)]
-            let cylinder_base = data.base_diameter == 1.0;
-            if !cylinder_base {
-                return Err(invalid(
-                    "base diameter",
-                    data.base_diameter,
-                    "a base diameter of 1 calibre when there is no boattail",
-                ));
-            }
-            return Ok(geometry);
-        }
+        // A boattail length of 0 with base diameter 1 is "no boattail".
         geometry = geometry.with_boattail(data.boattail_length, data.base_diameter)?;
         Ok(geometry)
     }
@@ -521,6 +559,7 @@ pub struct DragComponents {
 pub struct DragEstimate {
     components: Vec<DragComponents>,
     warnings: Vec<DragEstimateWarning>,
+    unverified_mach_band: (f64, f64),
 }
 
 impl DragEstimate {
@@ -536,22 +575,69 @@ impl DragEstimate {
         &self.warnings
     }
 
+    /// The open interval of Mach numbers, (1, 1 + 0.37·τ^1.85), that the
+    /// estimate leaves out (see
+    /// [`ProjectileGeometry::unverified_mach_band`]).
+    #[must_use]
+    pub fn unverified_mach_band(&self) -> (f64, f64) {
+        self.unverified_mach_band
+    }
+
     /// The total drag coefficients as a drag table, to drive a trajectory.
     ///
     /// The table holds exactly the estimated points and interpolates
     /// between them with `interpolation`; it covers only the Mach numbers
-    /// estimated (use the method's range 0.5–5 and points dense enough to
-    /// follow the transonic rise). The estimate's own uncertainty (1σ about
-    /// 3 % supersonic, up to 11 % transonic, 6 % subsonic) is far larger
-    /// than any interpolation error, and it carries straight into the
-    /// computed trajectory.
+    /// estimated (use points dense enough to follow the transonic rise).
+    /// The estimate's own uncertainty (1σ about 3 % supersonic, up to 11 %
+    /// transonic, 6 % subsonic) carries straight into the computed
+    /// trajectory.
+    ///
+    /// The points must all lie on one side of the
+    /// [unverified band](Self::unverified_mach_band): at or below Mach 1, or
+    /// at or above its upper end. A table with points on both sides would
+    /// fill the band by interpolation rather than by the method; use
+    /// [`Self::drag_table_interpolating_unverified_band`] to accept that
+    /// explicitly.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::DragTableSpansUnverifiedBand`] if the points lie on both
+    ///   sides of the unverified band.
+    /// - [`Error::InvalidDragTable`] unless the Mach numbers were requested
+    ///   in strictly increasing order and there are at least two, or if a
+    ///   total drag coefficient is negative.
+    pub fn drag_table(&self, interpolation: Interpolation) -> Result<DragTable, Error> {
+        let (min, max) = self.unverified_mach_band;
+        let below = self.components.iter().any(|c| c.mach <= min);
+        let above = self.components.iter().any(|c| c.mach >= max);
+        if below && above {
+            return Err(Error::DragTableSpansUnverifiedBand { min, max });
+        }
+        self.drag_table_interpolating_unverified_band(interpolation)
+    }
+
+    /// The total drag coefficients as a drag table, interpolating across
+    /// the [unverified band](Self::unverified_mach_band) if the points lie
+    /// on both sides of it.
+    ///
+    /// Inside the band the table's values come from interpolation between
+    /// the nearest estimated points (at or below Mach 1 and at or above
+    /// 1 + 0.37·τ^1.85), not from the method. The band ends near Mach 1.04
+    /// for slender pointed noses but reaches 1.26 for a 0.8-calibre-thick
+    /// nose and 2.33 for a hemisphere (see the
+    /// [module documentation](self)), and the drag there includes the
+    /// transonic peak, so the interpolated values can differ from the true
+    /// drag by much more than the method's stated uncertainty.
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidDragTable`] unless the Mach numbers were
     /// requested in strictly increasing order and there are at least two,
     /// or if a total drag coefficient is negative.
-    pub fn drag_table(&self, interpolation: Interpolation) -> Result<DragTable, Error> {
+    pub fn drag_table_interpolating_unverified_band(
+        &self,
+        interpolation: Interpolation,
+    ) -> Result<DragTable, Error> {
         let points: Vec<(f64, f64)> = self.components.iter().map(|c| (c.mach, c.total)).collect();
         DragTable::with_interpolation(&points, interpolation)
     }
@@ -565,6 +651,10 @@ impl DragEstimate {
 /// range 0.5 to 5 may be requested, in any order. The report's own list is
 /// [`REPORT_MACH_NUMBERS`].
 ///
+/// The report's published checks end at Mach 4 and its supersonic
+/// head-drag fit covers Mach 1 to 4 (p. 13): estimates between Mach 4 and
+/// 5 are inside the stated range but beyond those checks.
+///
 /// Method: closed-form correlations, evaluated exactly as the report's
 /// listing gives them. The floating-point error is of order 1e-15
 /// relative, negligible beside the method's stated 1σ uncertainty of about
@@ -573,7 +663,11 @@ impl DragEstimate {
 /// # Errors
 ///
 /// - [`Error::InvalidParameter`] if `mach_numbers` is empty or a Mach
-///   number is not finite or outside 0.5 to 5.
+///   number is not finite or outside 0.5 to 5; if the nose thickness ratio
+///   (1 − d_M)/L_N exceeds [`MAX_THICKNESS_RATIO`]; or if the Reynolds
+///   number of the skin-friction formulas, 23296.3·M·L_T·d_REF (d_REF in
+///   mm, Eq. 17), is not above [`MIN_REYNOLDS_NUMBER`] at a requested
+///   Mach number.
 /// - [`Error::DragEstimateMachUnverified`] for a Mach number inside
 ///   [`ProjectileGeometry::unverified_mach_band`].
 pub fn estimate_drag(
@@ -585,6 +679,14 @@ pub fn estimate_drag(
             "Mach numbers",
             0.0,
             "at least one Mach number from 0.5 to 5",
+        ));
+    }
+    let tau = geometry.thickness_ratio();
+    if !(tau.is_finite() && tau <= MAX_THICKNESS_RATIO) {
+        return Err(invalid(
+            "nose thickness ratio (1 − meplat diameter)/nose length",
+            tau,
+            "a thickness ratio of at most 2 (the head-drag fit covers thickness ratios below 2, ARBRL-TR-02293 p. 13; a hemisphere, 2, is the bluntest nose the report allows)",
         ));
     }
     let (band_low, band_high) = geometry.unverified_mach_band();
@@ -605,13 +707,58 @@ pub fn estimate_drag(
                     max: band_high,
                 });
             }
-            Ok(components_at(geometry, mach))
+            let reynolds = reynolds_number(geometry, mach);
+            if !(reynolds.is_finite() && reynolds > MIN_REYNOLDS_NUMBER) {
+                return Err(invalid(
+                    "Reynolds number",
+                    reynolds,
+                    "a Reynolds number 23296.3·M·L_T·d_REF (d_REF in mm, ARBRL-TR-02293 Eq. 17) above 1e4; increase the total length",
+                ));
+            }
+            let c = components_at(geometry, mach);
+            let all_finite = [
+                c.total,
+                c.head,
+                c.skin_friction,
+                c.rotating_band,
+                c.boattail,
+                c.base,
+                c.base_pressure_ratio,
+            ]
+            .iter()
+            .all(|v| v.is_finite());
+            if !all_finite {
+                return Err(invalid(
+                    "projectile geometry",
+                    c.total,
+                    "a geometry for which every drag component is finite",
+                ));
+            }
+            Ok(c)
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(DragEstimate {
         components,
         warnings: geometry.warnings(),
+        unverified_mach_band: (band_low, band_high),
     })
+}
+
+/// Smallest Reynolds number (on total length) accepted by
+/// [`estimate_drag`], exclusive.
+///
+/// The skin-friction formulas divide by (log₁₀ Re)^2.58 (Eq. 13) and by
+/// √Re (Eq. 12), so they diverge as Re → 1 and are undefined below it;
+/// both are flat-plate boundary-layer correlations meant for developed
+/// boundary layers (Schlichting, cited by the report on p. 19). 1e4 is far
+/// below any body the method's diameter and length ranges describe (a
+/// 4 mm, 1-calibre body at Mach 0.5 has Re ≈ 4.7e4) and well above the
+/// singularity; anything smaller means a degenerate geometry.
+pub const MIN_REYNOLDS_NUMBER: f64 = 1e4;
+
+/// The Reynolds number on total length (Eq. 17; listing statement `RE`).
+fn reynolds_number(g: &ProjectileGeometry, mach: f64) -> f64 {
+    23296.3 * mach * g.total_length * g.reference_diameter.millimeters()
 }
 
 /// The listing's computation at one Mach number (the body of `DO 300`,
@@ -634,7 +781,6 @@ fn components_at(g: &ProjectileGeometry, mach: f64) -> DragComponents {
     let db = g.base_diameter;
     let dm = g.meplat_diameter;
     let dbnd = g.band_diameter;
-    let dref_mm = g.reference_diameter.millimeters();
 
     // TA: nose thickness ratio (Eq. 3).
     let ta = (1.0 - dm) / ln;
@@ -643,7 +789,7 @@ fn components_at(g: &ProjectileGeometry, mach: f64) -> DragComponents {
     // Skin friction (Eqs. 11–17).
     // RE: Reynolds number on total length, sea level at 15 °C, d in mm
     // (Eq. 17).
-    let re = 23296.3 * mach * lt * dref_mm;
+    let re = reynolds_number(g, mach);
     // RET = log10(RE), with the listing's constant .4343 for 1/ln 10.
     let ret = 0.4343 * log(re);
     // CFT: turbulent flat-plate skin friction (Eq. 13).

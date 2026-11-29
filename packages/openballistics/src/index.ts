@@ -25,6 +25,7 @@ import type {
   Atmosphere,
   DragEstimate,
   DragModel,
+  EstimatedDragTableOptions,
   ErrorBudget,
   Impact,
   Lead,
@@ -311,26 +312,68 @@ export const REPORT_MACH_NUMBERS: readonly number[] = Object.freeze([
  *
  * The method is an empirical correlation. Its stated 1σ uncertainty is
  * about 3 % at supersonic speeds, up to 11 % near Mach 0.95, and about 6 %
- * at subsonic speeds; it is valid for Mach 0.5 to 5 and reference
- * diameters 4 to 400 mm. It assumes zero yaw, sea-level air at 15 °C for
- * the Reynolds number, and γ = 1.4. Mach numbers in the open band from 1
- * to 1 + 0.37·τ^1.85 (τ = (1 − meplatDiameter)/noseLength), where the
- * method's head drag could not be verified against its published outputs,
- * are refused.
+ * at subsonic speeds; it is stated valid for Mach 0.5 to 5 and reference
+ * diameters 4 to 400 mm, though its published checks end at Mach 4 (the
+ * supersonic head-drag fit covers Mach 1 to 4). It assumes zero yaw,
+ * sea-level air at 15 °C for the Reynolds number, and γ = 1.4. Noses
+ * blunter than a hemisphere (thickness ratio
+ * τ = (1 − meplatDiameter)/noseLength above 2) are refused.
  *
- * To fly the estimate, pass the totals as a drag table, for example
- * `{ kind: "table", points: estimate.components.map((c) => [c.mach, c.total]) }`
- * with Mach numbers in increasing order.
+ * Mach numbers in the open band from 1 to 1 + 0.37·τ^1.85, where the
+ * method's head drag could not be verified against its published outputs,
+ * are refused (see {@link unverifiedMachBand}). The band's upper end is
+ * about 1.04 for a long secant-ogive nose (τ 0.30), 1.05 for τ 0.33, 1.07
+ * for a 0.30-in match bullet (τ 0.39), 1.09 for τ 0.47, 1.26 for τ 0.83,
+ * 1.49 for a round-nose pistol bullet (τ 1.17) and 2.33 for a hemisphere.
+ *
+ * To fly the estimate, use {@link estimatedDragTable}.
  *
  * @param geometry - The projectile geometry.
  * @param machNumbers - Mach numbers, 0.5 to 5, outside the unverified band.
- * @returns The estimate at each Mach number and any warnings.
+ * @returns The estimate at each Mach number, any warnings, and the band.
  * @throws {@link InvalidInputError} for invalid geometry or Mach numbers,
  *   {@link OutOfRangeError} (kind `DragEstimateMachUnverified`) for a Mach
  *   number in the unverified band.
  */
 export function estimateDrag(geometry: ProjectileGeometry, machNumbers: readonly number[]): DragEstimate {
   return call(() => wasm.estimateDrag(geometry, machNumbers));
+}
+
+/**
+ * The open interval of Mach numbers `[min, max]`, from 1 to
+ * 1 + 0.37·τ^1.85, that {@link estimateDrag} refuses for this geometry.
+ *
+ * @param geometry - The projectile geometry.
+ * @returns `[1, upper end]`.
+ * @throws {@link InvalidInputError} for invalid geometry.
+ */
+export function unverifiedMachBand(geometry: ProjectileGeometry): [number, number] {
+  return call(() => wasm.unverifiedMachBand(geometry));
+}
+
+/**
+ * A drag table of the estimated total drag coefficients at the given Mach
+ * numbers (in increasing order), ready to use as a projectile's `drag`.
+ * By default the points must all lie on one side of the unverified band
+ * (at or below Mach 1, or at or above its upper end): a table spanning it
+ * would fill it by interpolation rather than by the method and is refused.
+ * Set `interpolateUnverifiedBand` to accept that.
+ *
+ * @param geometry - The projectile geometry.
+ * @param machNumbers - Mach numbers, 0.5 to 5, increasing, outside the band.
+ * @param options - Interpolation and whether to bridge the band.
+ * @returns A `table` drag model.
+ * @throws {@link OutOfRangeError} (kind `DragTableSpansUnverifiedBand`) if
+ *   the points span the band and bridging was not asked for; the errors of
+ *   {@link estimateDrag}; {@link InvalidInputError} (kind
+ *   `InvalidDragTable`) for fewer than two or unordered points.
+ */
+export function estimatedDragTable(
+  geometry: ProjectileGeometry,
+  machNumbers: readonly number[],
+  options?: EstimatedDragTableOptions,
+): DragModel {
+  return call(() => wasm.estimatedDragTable(geometry, machNumbers, options));
 }
 
 /**

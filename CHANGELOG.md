@@ -20,11 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coefficient and its components from a `ProjectileGeometry`, by McCoy's
   MC DRAG method (BRL Technical Report ARBRL-TR-02293), returning a
   `DragEstimate` with `DragComponents`, `DragEstimateWarning`s and
-  `drag_table` for use in a trajectory; `REPORT_MACH_NUMBERS`;
-  `Error::DragEstimateMachUnverified` for Mach numbers in the band just
-  above Mach 1 where the method's head drag could not be verified. The
-  JavaScript package adds `estimateDrag`, `REPORT_MACH_NUMBERS` and the
-  error kind `DragEstimateMachUnverified`.
+  `drag_table` for use in a trajectory; `REPORT_MACH_NUMBERS`,
+  `MAX_THICKNESS_RATIO`, `MIN_REYNOLDS_NUMBER`;
+  `Error::DragEstimateMachUnverified` for Mach numbers in the band from 1
+  to 1 + 0.37 τ^1.85 where the method's head drag could not be verified,
+  and `Error::DragTableSpansUnverifiedBand` when a table would interpolate
+  across that band (`drag_table_interpolating_unverified_band` does so
+  explicitly). The JavaScript package adds `estimateDrag`,
+  `estimatedDragTable`, `unverifiedMachBand`, `REPORT_MACH_NUMBERS` and the
+  error kinds `DragEstimateMachUnverified` and
+  `DragTableSpansUnverifiedBand`.
 
 ## [0.3.0] - 2026-11-29
 

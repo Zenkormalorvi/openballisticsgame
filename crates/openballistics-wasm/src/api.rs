@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use openballistics::atmosphere::Atmosphere;
-use openballistics::drag::DragModel;
+use openballistics::drag::{DragModel, Interpolation};
 use openballistics::effects::aerodynamic_jump as core_jump;
 use openballistics::estimation::estimate_drag as core_estimate_drag;
 use openballistics::gravity::normal_gravity as core_normal_gravity;
@@ -21,12 +21,13 @@ use openballistics::units::{
 
 use crate::error::BindingError;
 use crate::input::{
-    AtmosphereInput, CoefficientsInput, DragInput, MuzzleConditionsInput, MuzzleVelocityInput,
-    ProjectileGeometryInput, ShotInput, SpinInput, StabilityParametersInput, ZeroOffsetInput,
+    AtmosphereInput, CoefficientsInput, DragInput, EstimatedDragTableOptions, InterpolationInput,
+    MuzzleConditionsInput, MuzzleVelocityInput, ProjectileGeometryInput, ShotInput, SpinInput,
+    StabilityParametersInput, ZeroOffsetInput,
 };
 use crate::output::{
-    AerodynamicJumpOutput, AirOutput, DragEstimateOutput, LeadOutput, LinearStabilityOutput,
-    TrajectoryPointOutput, ZeroSolutionOutput,
+    AerodynamicJumpOutput, AirOutput, DragEstimateOutput, DragTableOutput, LeadOutput,
+    LinearStabilityOutput, TrajectoryPointOutput, ZeroSolutionOutput,
 };
 
 /// The trajectory at distances `ranges` (m) along the line of sight.
@@ -223,4 +224,44 @@ pub fn estimate_drag(
     mach_numbers: &[f64],
 ) -> Result<DragEstimateOutput, BindingError> {
     Ok((&core_estimate_drag(&geometry.build()?, mach_numbers)?).into())
+}
+
+/// The open interval of Mach numbers, `[min, max]`, that the drag
+/// estimator leaves out for a geometry.
+///
+/// # Errors
+///
+/// Any error building the geometry.
+pub fn unverified_mach_band(geometry: &ProjectileGeometryInput) -> Result<[f64; 2], BindingError> {
+    let (min, max) = geometry.build()?.unverified_mach_band();
+    Ok([min, max])
+}
+
+/// A drag table of the estimated total drag coefficients at the given Mach
+/// numbers, refusing (unless `options.interpolate_unverified_band`) points
+/// on both sides of the unverified band.
+///
+/// # Errors
+///
+/// Any error building the geometry, estimating, or building the table.
+pub fn estimated_drag_table(
+    geometry: &ProjectileGeometryInput,
+    mach_numbers: &[f64],
+    options: EstimatedDragTableOptions,
+) -> Result<DragTableOutput, BindingError> {
+    let estimate = core_estimate_drag(&geometry.build()?, mach_numbers)?;
+    let (interpolation, name) = match options.interpolation {
+        InterpolationInput::MonotoneCubic => (Interpolation::MonotoneCubic, "monotoneCubic"),
+        InterpolationInput::Linear => (Interpolation::Linear, "linear"),
+    };
+    let table = if options.interpolate_unverified_band {
+        estimate.drag_table_interpolating_unverified_band(interpolation)?
+    } else {
+        estimate.drag_table(interpolation)?
+    };
+    Ok(DragTableOutput {
+        kind: "table",
+        points: table.points().collect(),
+        interpolation: name,
+    })
 }
