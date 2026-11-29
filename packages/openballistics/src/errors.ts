@@ -37,6 +37,9 @@
  *   sight before the last requested range.
  * - `BandBoundaryReversal`: ballistic-coefficient bands trap the airspeed
  *   on a band bound.
+ * - `WindBoundarySliding`: the projectile has no horizontal speed on a
+ *   wind discontinuity (at `horizontalRange`, m) and the wind on each side
+ *   pushes it toward the other, so it would slide along the discontinuity.
  * - `NonFiniteState`: the projectile state became NaN or infinite.
  * - `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`: the
  *   integration could not complete.
@@ -99,6 +102,7 @@ export type ErrorDetails =
     }
   | { readonly kind: "NotMovingDownrange"; readonly range: number }
   | { readonly kind: "BandBoundaryReversal"; readonly bound: number; readonly time: number }
+  | { readonly kind: "WindBoundarySliding"; readonly horizontalRange: number; readonly time: number }
   | { readonly kind: "NonFiniteState"; readonly time: number }
   | { readonly kind: "StepSizeTooSmall"; readonly time: number }
   | { readonly kind: "TooManySteps"; readonly limit: number }
@@ -171,7 +175,7 @@ export class ConvergenceError extends OpenBallisticsError {}
 
 /**
  * The trajectory cannot be continued (kinds `NotMovingDownrange`,
- * `BandBoundaryReversal`, `NonFiniteState`).
+ * `BandBoundaryReversal`, `WindBoundarySliding`, `NonFiniteState`).
  */
 export class TrajectoryError extends OpenBallisticsError {}
 
@@ -190,6 +194,7 @@ const CATEGORY: { readonly [K in ErrorKind]: typeof OpenBallisticsError } = {
   TemperatureOutOfRange: OutOfRangeError,
   NotMovingDownrange: TrajectoryError,
   BandBoundaryReversal: TrajectoryError,
+  WindBoundarySliding: TrajectoryError,
   NonFiniteState: TrajectoryError,
   StepSizeTooSmall: ConvergenceError,
   TooManySteps: ConvergenceError,

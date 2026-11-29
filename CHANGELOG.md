@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Error::WindBoundarySliding` (JavaScript kind `WindBoundarySliding`, a
+  `TrajectoryError` with `horizontalRange` and `time`): returned when the
+  projectile has exactly zero horizontal speed on a wind discontinuity and
+  the wind on each side pushes it toward the other, so that it would slide
+  along the discontinuity, a motion a piecewise wind does not define.
+
+### Fixed
+
+- Range-segmented and other discontinuous winds: a step that starts with
+  exactly zero horizontal speed (a bore vertical in horizontal range, or a
+  turning point) now finds the wind boundary its horizontal motion reaches,
+  taking the direction from the horizontal acceleration, or from the step's
+  own displacement when that is zero too. Such a step previously used the
+  wind of the interval it started in beyond the boundary. On a boundary,
+  the interval to continue in is chosen from the winds on both sides.
+- A sign change of the horizontal speed within a step is no longer missed
+  when the speed at the start of the step is so small that its product with
+  the speed at the end underflows to zero, which could leave a projectile
+  oscillating about a wind boundary in the wrong interval or end the
+  computation with `TooManySteps`. Ordinary trajectories are unchanged.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added

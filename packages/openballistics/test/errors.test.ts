@@ -28,6 +28,7 @@ import {
   normalGravity,
   trajectory,
 } from "../src/index.js";
+import { fromThrown } from "../src/errors.js";
 
 beforeAll(() => init());
 
@@ -237,6 +238,22 @@ describe("trajectory and convergence", () => {
     );
     expect(details.range).toBeGreaterThan(0);
     expect(details.range).toBeLessThan(20_000);
+  });
+
+  it("maps a projectile sliding along a wind discontinuity", () => {
+    // The bound wind models put no discontinuity at the muzzle, where this
+    // error can arise, so the mapping is checked on the thrown object.
+    const thrown = fromThrown({
+      name: "OpenBallisticsError",
+      kind: "WindBoundarySliding",
+      message: "sliding",
+      horizontalRange: 12.5,
+      time: 0.25,
+    });
+    expect(thrown).toBeInstanceOf(OpenBallisticsError);
+    const details = expectKind(thrown as OpenBallisticsError, TrajectoryError, "WindBoundarySliding");
+    expect(details.horizontalRange).toBe(12.5);
+    expect(details.time).toBe(0.25);
   });
 
   it("reports the step limit", () => {

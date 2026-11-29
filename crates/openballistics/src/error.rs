@@ -239,6 +239,23 @@ pub enum Error {
         /// Upper end of the unverified open interval of Mach numbers.
         max: f64,
     },
+    /// The projectile is on a wind discontinuity (see
+    /// [`crate::trajectory::WindModel`]) with no horizontal speed, and the
+    /// wind on each side pushes it toward the other (or one side exerts no
+    /// horizontal force there and the other pushes it back): it would be
+    /// held on the discontinuity, a motion that a wind changing abruptly
+    /// with horizontal range does not define. This library does not
+    /// integrate such sliding motion; make the wind change continuously
+    /// over a short distance instead. It needs the horizontal velocity to
+    /// be exactly zero on the discontinuity, which in practice happens only
+    /// for a bore exactly vertical in horizontal range with a discontinuity
+    /// at the muzzle.
+    WindBoundarySliding {
+        /// Horizontal range of the discontinuity, in metres.
+        horizontal_range_m: f64,
+        /// Time of flight at which it happened, in seconds.
+        time_s: f64,
+    },
 }
 
 impl fmt::Display for Error {
@@ -371,6 +388,13 @@ impl fmt::Display for Error {
             } => write!(
                 f,
                 "the fit did not converge in {iterations} iterations (chi-squared {chi_squared}); check the observations and the starting shot"
+            ),
+            Self::WindBoundarySliding {
+                horizontal_range_m,
+                time_s,
+            } => write!(
+                f,
+                "at t = {time_s} s the projectile has no horizontal speed on the wind discontinuity at horizontal range {horizontal_range_m} m, and the wind on each side pushes it toward the other, so it would slide along the discontinuity; such motion is not supported; make the wind change continuously there"
             ),
         }
     }

@@ -160,6 +160,22 @@ fn core_errors_keep_their_kind_and_fields() {
     assert_eq!(object.message, error.to_string());
 }
 
+#[test]
+fn wind_boundary_sliding_keeps_its_fields() {
+    // Not reachable through the bound wind models (their first segment
+    // starts at the muzzle, so no discontinuity lies there), but mapped
+    // like every core error.
+    let error = BindingError::Core(openballistics::Error::WindBoundarySliding {
+        horizontal_range_m: 12.5,
+        time_s: 0.25,
+    });
+    let object = ErrorObject::from(&error);
+    assert_eq!(object.kind, "WindBoundarySliding");
+    assert_eq!(object.horizontal_range, Some(12.5));
+    assert_eq!(object.time, Some(0.25));
+    assert_eq!(object.message, error.to_string());
+}
+
 const SPIN_SHOT: &str = r#"{
     "projectile": {
         "drag": { "kind": "table", "points": [[0, 0.14], [1, 0.43], [2.5, 0.32]] },

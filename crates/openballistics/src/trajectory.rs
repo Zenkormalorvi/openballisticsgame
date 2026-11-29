@@ -188,7 +188,14 @@
 //! every evaluation of the equations of motion the wind is taken at the
 //! projectile's position. Where a wind model is discontinuous in range (for
 //! example [`RangeSegmentedWind`]) the discontinuity is landed on exactly
-//! like an output range, so no step straddles it.
+//! like an output range, so no step straddles it. The interval a step
+//! starts in is the one the horizontal motion enters: from the sign of the
+//! horizontal velocity V_x, or, when V_x is exactly zero, of its rate. On a
+//! discontinuity with V_x exactly zero the rate is found with the wind on
+//! both sides: if each side pushes the projectile into the other, it would
+//! slide along the discontinuity, a motion the piecewise wind does not
+//! define, and [`Error::WindBoundarySliding`] is returned; if each pushes it
+//! away, it stays in the interval it is in.
 //!
 //! # Numerical method
 //!
@@ -1258,7 +1265,9 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     /// Returns an error if an input is invalid, if the drag model, the
     /// atmosphere or the wind model is evaluated outside its valid range, if
     /// the projectile stops moving along the line of sight before the last
-    /// range, or if the integrator cannot meet its tolerance.
+    /// range, if the projectile would slide along a wind discontinuity
+    /// ([`Error::WindBoundarySliding`]), or if the integrator cannot meet
+    /// its tolerance.
     pub fn trajectory(&self, ranges: &[Length]) -> Result<Vec<TrajectoryPoint>, Error> {
         self.trajectory_with(ranges, self.elevation, self.windage)
     }
@@ -2323,8 +2332,24 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         while let Some(&target) = targets.peek() {
             // Direction of horizontal motion at the start of the step (see
             // `horizontal_direction`; it differs from the sign of V_x only
-            // when V_x is exactly zero).
-            let direction = self.horizontal_direction(&s, &regime)?;
+            // when V_x is exactly zero). On a wind discontinuity with V_x
+            // exactly zero the interval is chosen here, once, from the winds
+            // on both sides (see `interval_on_boundary`), and the checks
+            // below then leave it unchanged; every other interval change
+            // below needs V_x of the same sign as the change or x strictly
+            // outside the interval, so the changes at one state move one
+            // way and end. Each pass through the loop therefore either
+            // changes the interval a bounded number of times, reports a
+            // range, or takes a counted step.
+            let direction = if s.vx == 0.0
+                && (exactly_at(s.x, regime.wind_to) || exactly_at(s.x, regime.wind_from))
+            {
+                let (side, direction) = self.interval_on_boundary(&s, t, &regime)?;
+                regime = side;
+                direction
+            } else {
+                self.horizontal_direction(&s, &regime)?
+            };
             // At or past a wind discontinuity in the direction of motion:
             // enter the next interval (the band is found afresh because the
             // air-relative velocity jumps with the wind).
@@ -2357,8 +2382,22 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             // With wind discontinuities the horizontal range must be
             // monotone over the step, so that every boundary crossing is
             // seen: cut the step where V_x changes sign.
+            // A step that starts at V_x = 0 is not cut: its direction is
+            // that of dV_x/dt, and a root of V_x at its start cannot be
+            // bracketed. A second sign change of V_x within one step (back
+            // to the starting sign) is not seen either; that needs V_x to
+            // pass through zero twice within one step, which the error
+            // control's step length makes negligible except at a turning
+            // point exactly at a step's start. The signs are compared
+            // directly: the product V_x(0) V_x(h) can underflow to zero
+            // when V_x(0) is tiny (as just after such a cut).
             let has_boundaries = regime.wind_from.is_finite() || regime.wind_to.is_finite();
-            if has_boundaries && s.vx != 0.0 && candidate.vx * s.vx <= 0.0 {
+            let reversed = if s.vx > 0.0 {
+                candidate.vx <= 0.0
+            } else {
+                candidate.vx >= 0.0
+            };
+            if has_boundaries && s.vx != 0.0 && reversed {
                 let sign = if s.vx > 0.0 { 1.0 } else { -1.0 };
                 let h_cut = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(-sign * st.vx))?;
                 candidate = self.propagate(&s, h_cut, &regime)?;
@@ -2399,14 +2438,37 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     earliest = Some((h_star, Event::Band { next_band }));
                 }
             }
-            if direction > 0.0 && candidate.x >= regime.wind_to {
+            // The direction in which the step can cross a wind boundary.
+            // With no first-order horizontal motion (V_x = dV_x/dt = 0) x
+            // moves only through higher-order terms, and the step's own
+            // displacement gives the direction. If that carries x off the
+            // boundary it starts on, into the other interval, the first-order
+            // dynamics of neither side moved it there: the side it starts
+            // in has none, and the choice of that side means the other has
+            // none either or pushes it back (see `interval_on_boundary`),
+            // so the motion at the boundary is not defined by the model.
+            let crossing = if direction != 0.0 {
+                direction
+            } else {
+                direction_of_motion(candidate.x - s.x, 0.0)
+            };
+            if direction == 0.0
+                && ((crossing > 0.0 && exactly_at(s.x, regime.wind_to))
+                    || (crossing < 0.0 && exactly_at(s.x, regime.wind_from)))
+            {
+                return Err(Error::WindBoundarySliding {
+                    horizontal_range_m: s.x,
+                    time_s: t,
+                });
+            }
+            if crossing > 0.0 && candidate.x >= regime.wind_to {
                 let boundary = regime.wind_to;
                 let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(st.x - boundary))?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
                     earliest = Some((h_star, Event::Wind(boundary)));
                 }
             }
-            if direction < 0.0 && candidate.x < regime.wind_from {
+            if crossing < 0.0 && candidate.x < regime.wind_from {
                 let boundary = regime.wind_from;
                 let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(boundary - st.x))?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
@@ -2466,16 +2528,13 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         Ok(out)
     }
 
-    /// The rate that must stay positive while output ranges remain: the
-    /// velocity along the line of sight, V·ℓ.
     /// Direction of horizontal motion (+1 downrange, −1 back, 0 none) at
-    /// the start of a step: the sign of V_x, or, when V_x is exactly zero,
-    /// the sign of dV_x/dt, which then gives the sign of V_x over the start
-    /// of the step (V_x(h) = h dV_x/dt + O(h²)). Used to decide which wind
-    /// boundary the step can reach. The case where both vanish (no
-    /// horizontal motion to first order) returns 0, and no boundary is
-    /// tested in that step; a step that nevertheless moves x is caught at
-    /// the start of the next one by the interval checks.
+    /// the start of a step in the wind interval of `regime`: the sign of
+    /// V_x, or, when V_x is exactly zero, the sign of dV_x/dt, which then
+    /// gives the sign of V_x over the start of the step
+    /// (V_x(h) = h dV_x/dt + O(h²)). Used to decide which wind boundary the
+    /// step can reach. When both vanish (no horizontal motion to first
+    /// order) it returns 0, and the step's displacement decides instead.
     fn horizontal_direction(&self, s: &State, regime: &Regime) -> Result<f64, Error> {
         if s.vx != 0.0 {
             return Ok(direction_of_motion(s.vx, 0.0));
@@ -2484,6 +2543,85 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         Ok(direction_of_motion(s.vx, acceleration))
     }
 
+    /// The wind interval to continue in, and the direction of horizontal
+    /// motion in it, for a state exactly on the wind discontinuity
+    /// b = x that bounds `regime`, with V_x exactly zero. The direction is
+    /// that of dV_x/dt, which depends on the wind, so it is found with the
+    /// wind on each side: d₋ behind b (x < b) and d₊ ahead of it (x ≥ b).
+    /// A side is consistent if its own dynamics keep the projectile in it
+    /// (d₋ < 0, d₊ > 0).
+    ///
+    /// - d₋ > 0 and d₊ < 0 (each side pushes the projectile into the
+    ///   other): the motion would slide along the discontinuity, which the
+    ///   piecewise wind does not define; [`Error::WindBoundarySliding`].
+    /// - d₋ < 0 and d₊ > 0 (each side consistent): the equations then have
+    ///   more than one solution (the projectile may leave on either side).
+    ///   It stays in the interval it is in, which is consistent and keeps
+    ///   the wind it has been integrated with; at the muzzle that is the
+    ///   interval the wind model assigns to the muzzle's range (the one
+    ///   ahead of a discontinuity there).
+    /// - Otherwise not both signs are present: it leaves toward the side
+    ///   given by the nonzero direction (both, if both are nonzero). The
+    ///   other side has the same direction (and so is left at once) or none
+    ///   to first order.
+    /// - d₋ = d₊ = 0: it stays in its interval.
+    ///
+    /// The returned direction is the chosen side's own, so the interval
+    /// checks at the top of the step loop leave the choice unchanged.
+    fn interval_on_boundary(
+        &self,
+        s: &State,
+        t: f64,
+        regime: &Regime,
+    ) -> Result<(Regime, f64), Error> {
+        let b = s.x;
+        // The neighbouring interval, with the band of the airspeed in its
+        // wind (the band is found afresh because the airspeed jumps with
+        // the wind).
+        let neighbour = |wind_from: f64, wind_to: f64| -> Result<Regime, Error> {
+            let mut side = Regime {
+                band: 0,
+                wind_from,
+                wind_to,
+            };
+            side.band = self
+                .shot
+                .projectile
+                .ballistic_coefficient
+                .band_of(self.airspeed(s, &side)?);
+            Ok(side)
+        };
+        let current_is_behind = exactly_at(b, regime.wind_to);
+        let (behind, ahead) = if current_is_behind {
+            (*regime, neighbour(b, self.next_wind_discontinuity(b))?)
+        } else {
+            (neighbour(self.previous_wind_discontinuity(b), b)?, *regime)
+        };
+        let d_behind = self.horizontal_direction(s, &behind)?;
+        let d_ahead = self.horizontal_direction(s, &ahead)?;
+        if d_behind > 0.0 && d_ahead < 0.0 {
+            return Err(Error::WindBoundarySliding {
+                horizontal_range_m: b,
+                time_s: t,
+            });
+        }
+        // Diverging, or no first-order motion on either side: stay.
+        // Otherwise the nonzero direction(s) agree and give the side.
+        let stay = (d_behind < 0.0 && d_ahead > 0.0) || (d_behind == 0.0 && d_ahead == 0.0);
+        let go_ahead = if stay {
+            !current_is_behind
+        } else {
+            d_behind > 0.0 || d_ahead > 0.0
+        };
+        Ok(if go_ahead {
+            (ahead, d_ahead)
+        } else {
+            (behind, d_behind)
+        })
+    }
+
+    /// The rate that must stay positive while output ranges remain: the
+    /// velocity along the line of sight, V·ℓ.
     fn advance_rate(&self, s: &State) -> f64 {
         self.frame.closing_speed(s)
     }
@@ -2760,6 +2898,14 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         }
         Err(Error::EventNotConverged { time_s: t })
     }
+}
+
+/// Whether `x` is exactly the wind discontinuity `boundary`. Exact
+/// equality is intended: the solver lands on a discontinuity by assigning
+/// it to x, and only a state placed there exactly is treated as on it.
+#[allow(clippy::float_cmp)]
+fn exactly_at(x: f64, boundary: f64) -> bool {
+    x == boundary
 }
 
 /// Sign of a coordinate's motion over the start of a step from its rate

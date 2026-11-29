@@ -90,6 +90,9 @@ pub struct ErrorObject {
     /// Time of flight, s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<f64>,
+    /// Horizontal range of a wind discontinuity, m.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_range: Option<f64>,
     /// Ballistic-coefficient band bound, m/s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bound: Option<f64>,
@@ -226,6 +229,15 @@ impl From<&BindingError> for ErrorObject {
             Error::BandBoundaryReversal { bound_m_s, time_s } => Self {
                 kind: "BandBoundaryReversal",
                 bound: Some(bound_m_s),
+                time: Some(time_s),
+                ..base
+            },
+            Error::WindBoundarySliding {
+                horizontal_range_m,
+                time_s,
+            } => Self {
+                kind: "WindBoundarySliding",
+                horizontal_range: Some(horizontal_range_m),
                 time: Some(time_s),
                 ..base
             },
