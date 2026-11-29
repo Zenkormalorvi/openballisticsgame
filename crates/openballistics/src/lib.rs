@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod units;
+
 /// The version of this library, as declared in its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

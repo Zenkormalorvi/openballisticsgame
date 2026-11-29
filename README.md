@@ -1,8 +1,14 @@
 # OpenBallistics
 
 OpenBallistics is an exterior ballistics library for small arms, written in
-Rust. It is at an early stage: the crate is set up, but there is no public
-solver API yet.
+Rust. It is at an early stage.
+
+## Features
+
+- Unit-safe quantities (`openballistics::units`): every value carries its
+  unit, is stored in SI, and converts exactly to the customary units used in
+  shooting (inches, yards, feet per second, grains, MOA, milliradians, inches
+  of mercury and others).
 
 ## Status
 
