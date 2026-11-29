@@ -9,7 +9,10 @@
 //! properties from Table 9.2 (p. 194) and the zero-yaw aerodynamic
 //! coefficients of the Ch. 9 Appendix A tables (pp. 217–218), each with its
 //! own Mach grid. The individual numbers are the book's; they are used here
-//! only as test inputs.
+//! only as test inputs. The physical properties are the measured averages
+//! of R. L. McCoy, *The Aerodynamic Characteristics of 7.62mm Match
+//! Bullets*, BRL-MR-3733 (1988), Table 1, converted to English units (see
+//! `match_bullet_properties.rs`).
 
 use openballistics::drag::{DragTable, Interpolation};
 use openballistics::stability::{CoefficientTable, SpinProperties, Twist, YawCoefficientTable};
