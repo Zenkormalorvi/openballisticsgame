@@ -539,7 +539,10 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   modelled either. With constant gravity the atmosphere is evaluated at the
   height above the muzzle's horizontal plane, without the earth's
   curvature; with normal gravity it is evaluated at the true height, but
-  the geoid is taken parallel to the ellipsoid over the trajectory. The wind
+  the geoid is taken parallel to the ellipsoid over the trajectory, so the
+  altitude of the air is off by the change in geoid undulation between the
+  muzzle and the projectile, which is not modelled (it can be bounded from a
+  geoid model for the site). The wind
   is evaluated at the height above the muzzle's horizontal plane. Normal
   gravity is that of the WGS 84 ellipsoid, without the anomalies of the
   real earth's field.

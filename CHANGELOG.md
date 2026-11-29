@@ -15,12 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ellipsoid from the muzzle, instead of the muzzle altitude plus its height
   above the muzzle's horizontal plane. The difference is the earth's
   curvature, about x²/2R (0.08 m at 1 km, 0.31 m at 2 km), so the air is
-  slightly thinner downrange. For a .308 in, 168 grain bullet at 2600 ft/s
-  fired from 1000 m with a standard atmosphere, the remaining velocity rises
-  by 2.6e-4 m/s (8.4e-7 relative) at 1000 m and by 1.4e-3 m/s (6.4e-6
-  relative) at 2000 m, and the point of impact by 0.015 mm and 0.35 mm.
-  Shots with constant gravity are unchanged. The wind is still evaluated at
-  the height above the muzzle's horizontal plane.
+  slightly thinner downrange. Example: a .308 in, 168 grain bullet with a
+  linearly interpolated drag table (McCoy's Appendix A zero-yaw curve) at
+  2600 ft/s and 14.95 mil elevation, from a muzzle at 45° latitude, 1000 m
+  above the ellipsoid and 1000 m above sea level, fired toward azimuth 30°
+  in the standard atmosphere: the remaining velocity rises by 2.9e-4 m/s
+  (9.2e-7 relative) at 1000 m and by 1.4e-3 m/s (6.3e-6 relative) at
+  2000 m, and the height of the path by 0.015 mm and 0.36 mm. Shots with
+  constant gravity are unchanged. The wind is still evaluated at the height
+  above the muzzle's horizontal plane. The geoid is taken parallel to the
+  ellipsoid over the trajectory; the change in geoid undulation between the
+  muzzle and the projectile is not modelled.
 
 ## [0.6.0] - 2026-11-29
 

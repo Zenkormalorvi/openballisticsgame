@@ -36,9 +36,12 @@
 //! plus the change in height above the WGS 84 ellipsoid from the muzzle to
 //! the projectile, which includes the earth's curvature (about x²/2R,
 //! 0.31 m at 2 km), the same height at which gravity is evaluated. This
-//! takes the geoid parallel to the ellipsoid over the trajectory (its slope
-//! is not modelled). The wind is evaluated at y in both cases: wind
-//! profiles are defined in the trajectory frame.
+//! takes the geoid parallel to the ellipsoid over the trajectory: the
+//! altitude of the atmosphere is then off by N(P) − N(muzzle), the change
+//! in geoid undulation between the muzzle and the projectile, which is not
+//! modelled (it can be bounded from a geoid model for the site). The wind
+//! is evaluated at y in both cases: wind profiles are defined in the
+//! trajectory frame.
 //!
 //! # Gravity
 //!
@@ -1133,9 +1136,11 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
     /// the muzzle. With normal gravity the atmosphere is evaluated at that
     /// altitude plus the projectile's change in height above the ellipsoid
     /// from the muzzle, which includes the earth's curvature, instead of
-    /// plus its height y above the muzzle's horizontal plane; the geoid is
-    /// taken parallel to the ellipsoid over the trajectory. The wind is
-    /// still evaluated at y.
+    /// plus its height y above the muzzle's horizontal plane. The geoid is
+    /// taken parallel to the ellipsoid over the trajectory, so that
+    /// altitude is off by the change in geoid undulation between the muzzle
+    /// and the projectile, which is not modelled (it can be bounded from a
+    /// geoid model for the site). The wind is still evaluated at y.
     #[must_use]
     pub fn with_normal_gravity(mut self, gravity: NormalGravity) -> Self {
         self.gravity = Gravity::Normal(gravity);
@@ -1846,7 +1851,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
     /// ellipsoidal height less the geoid undulation N (see the
     /// [`gravity`](crate::gravity) module documentation). With N(P) taken
     /// equal to N at the muzzle, that is, the geoid parallel to the
-    /// ellipsoid over the trajectory (its slope is not modelled), this is
+    /// ellipsoid over the trajectory (the error, N(P) − N(muzzle), is not
+    /// modelled), this is
     /// (h₀ − N(muzzle)) + (h(P) − h₀) = muzzle altitude + (h(P) − h₀). The
     /// height is found once and also serves the range check of the gravity
     /// field. Its rounding error (measured at most 2.3 × 10⁻⁹ m along a

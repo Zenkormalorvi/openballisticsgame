@@ -543,9 +543,11 @@ export interface EarthRotation {
  * mid-latitudes, are not modelled). The atmosphere is then evaluated at
  * the projectile's true height: `muzzleAltitude` plus its change in height
  * above the ellipsoid from the muzzle, which includes the earth's
- * curvature (the geoid taken parallel to the ellipsoid over the path); the
- * wind is still evaluated at the height above the muzzle's horizontal
- * plane. Every point of the
+ * curvature. The geoid is taken parallel to the ellipsoid over the path,
+ * so that altitude is off by the change in geoid undulation between the
+ * muzzle and the projectile, which is not modelled (it can be bounded from
+ * a geoid model for the site). The wind is still evaluated at the height
+ * above the muzzle's horizontal plane. Every point of the
  * path must lie between −1 km and 100 km above the ellipsoid, or the
  * trajectory throws an {@link OutOfRangeError} of kind
  * `GravityHeightOutOfRange`.

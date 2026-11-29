@@ -353,8 +353,10 @@ pub fn normal_gravity(latitude: Angle, ellipsoidal_height: Length) -> Result<Acc
 /// at every evaluation of the equations of motion, in every trajectory
 /// model, and the atmosphere at the true height of that position: the
 /// shot's muzzle altitude above mean sea level plus the change in
-/// ellipsoidal height from the muzzle (the geoid taken parallel to the
-/// ellipsoid over the trajectory).
+/// ellipsoidal height from the muzzle. The geoid is taken parallel to the
+/// ellipsoid over the trajectory, so that altitude is off by the change in
+/// geoid undulation between the muzzle and the projectile, which is not
+/// modelled (it can be bounded from a geoid model for the site).
 ///
 /// A point at offset (X, Y, Z) in the trajectory frame (X downrange along
 /// the azimuth of fire AZ, clockwise from true north; Y up along the

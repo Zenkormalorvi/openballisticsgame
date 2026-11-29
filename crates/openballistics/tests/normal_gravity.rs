@@ -545,16 +545,18 @@ fn sea_level_air() -> UniformAtmosphere {
     UniformAtmosphere::new(air.density, air.speed_of_sound, air.temperature).unwrap()
 }
 
-/// The height difference at each range between the shot with normal
-/// gravity and the same shot with constant gravity equal to its muzzle
-/// value. The air is uniform, so that the difference is that of gravity
-/// alone (with normal gravity the atmosphere is evaluated at the true
-/// height, which a varying atmosphere would add; see
-/// `atmosphere_is_evaluated_at_the_true_height`).
-fn gradient_effect(model: Model, integrator: Integrator, yards: &[f64]) -> Vec<f64> {
+/// The differences in height and in ln V at each range between the shot
+/// with normal gravity and the same shot with constant gravity equal to
+/// its muzzle value, in `atmosphere`.
+fn gravity_difference<A: Atmosphere + Clone>(
+    atmosphere: A,
+    model: Model,
+    integrator: Integrator,
+    yards: &[f64],
+) -> Vec<(f64, f64)> {
     let base = Shot::new(
         spin_projectile(),
-        sea_level_air(),
+        atmosphere,
         Velocity::from_feet_per_second(2600.0),
     )
     .with_elevation(Angle::from_nato_mils(14.95))
@@ -573,8 +575,76 @@ fn gradient_effect(model: Model, integrator: Integrator, yards: &[f64]) -> Vec<f
     normal
         .iter()
         .zip(&constant)
-        .map(|(a, b)| a.height.meters() - b.height.meters())
+        .map(|(a, b)| {
+            (
+                a.height.meters() - b.height.meters(),
+                (a.velocity.meters_per_second() / b.velocity.meters_per_second()).ln(),
+            )
+        })
         .collect()
+}
+
+/// The height difference at each range between the shot with normal
+/// gravity and the same shot with constant gravity equal to its muzzle
+/// value. The air is uniform, so that the difference is that of gravity
+/// alone (with normal gravity the atmosphere is evaluated at the true
+/// height, which a varying atmosphere would add; see
+/// `atmosphere_is_evaluated_at_the_true_height`).
+fn gradient_effect(model: Model, integrator: Integrator, yards: &[f64]) -> Vec<f64> {
+    gravity_difference(sea_level_air(), model, integrator, yards)
+        .iter()
+        .map(|d| d.0)
+        .collect()
+}
+
+/// The part of [`gravity_difference`] due to evaluating the standard
+/// atmosphere at the true height: the difference in the standard
+/// atmosphere less that in uniform air.
+fn true_height_effect(model: Model, yards: &[f64]) -> Vec<(f64, f64)> {
+    let standard = gravity_difference(StandardAtmosphere::new(), model, tight(), yards);
+    let uniform = gravity_difference(sea_level_air(), model, tight(), yards);
+    standard
+        .iter()
+        .zip(&uniform)
+        .map(|(s, u)| (s.0 - u.0, s.1 - u.1))
+        .collect()
+}
+
+#[test]
+fn every_model_sees_the_same_true_height_atmosphere() {
+    // The point-mass and modified point-mass models evaluate the
+    // atmosphere at the same height, so the effect of the true height is
+    // the same small perturbation of two paths that differ only by the
+    // spin-induced forces, which change height and time of flight by about
+    // 1e-3 relative or less at these ranges (as in
+    // `every_model_sees_the_same_gravity_gradient`); 2e-3 is allowed. The
+    // speed effect is compared at 300 and 600 yd (δ ln V about 5e-8 and
+    // 5e-7), the height effect at 600 yd (about 4e-7 m; at 300 yd it is
+    // under 1e-8 m, too small for the integration error of the four runs
+    // to be clearly negligible against 2e-3 of it). The point-mass effect
+    // is checked against a first-order solution in
+    // `atmosphere_is_evaluated_at_the_true_height`. The six-degree-of-
+    // freedom model is not compared: there the density also changes the
+    // yawing motion and with it the lift on the path, an effect of the
+    // model that has no bound derived here.
+    let yards = [300.0, 600.0];
+    let point_mass = true_height_effect(Model::PointMass, &yards);
+    let modified = true_height_effect(
+        Model::ModifiedPointMass {
+            yaw_of_repose: YawOfRepose::LieskeReiter,
+        },
+        &yards,
+    );
+    for (pm, mpm) in point_mass.iter().zip(&modified) {
+        // Thinner air: faster.
+        assert!(pm.1 > 0.0);
+        assert!(rel(mpm.1, pm.1) < 2e-3, "speed {mpm:?} vs {pm:?}");
+    }
+    assert!(point_mass[1].0 > 0.0);
+    assert!(
+        rel(modified[1].0, point_mass[1].0) < 2e-3,
+        "height {modified:?} vs {point_mass:?}"
+    );
 }
 
 #[test]
@@ -637,6 +707,47 @@ fn default_integrator_resolves_the_gravity_gradient() {
     }
 }
 
+/// For a flat-fired constant-drag shot fired east along the equator from
+/// h₀ = 0 in the atmosphere `atmosphere`: at each range, ln(V_n/V_c) for
+/// the shot with normal gravity against the same shot with constant gravity
+/// equal to the muzzle value, and the constant-gravity point.
+fn speed_effect<A: Atmosphere + Clone>(
+    atmosphere: A,
+    cd: f64,
+    c: ArealDensity,
+    v0: f64,
+    ranges: &[Length],
+) -> Vec<(f64, openballistics::trajectory::TrajectoryPoint)> {
+    let base = Shot::new(
+        Projectile::new(
+            ConstantDrag::new(cd).unwrap(),
+            BallisticCoefficient::new(c).unwrap(),
+        ),
+        atmosphere,
+        Velocity::from_meters_per_second(v0),
+    )
+    .with_integrator(tight());
+    let normal = base
+        .clone()
+        .with_normal_gravity(field(0.0, 0.0, 90.0))
+        .trajectory(ranges)
+        .unwrap();
+    let constant = base
+        .with_gravity(Acceleration::from_meters_per_second_squared(g(0.0, 0.0)))
+        .trajectory(ranges)
+        .unwrap();
+    normal
+        .iter()
+        .zip(constant)
+        .map(|(n, k)| {
+            (
+                (n.velocity.meters_per_second() / k.velocity.meters_per_second()).ln(),
+                k,
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn atmosphere_is_evaluated_at_the_true_height() {
     // With normal gravity the atmosphere is evaluated at the muzzle
@@ -649,43 +760,55 @@ fn atmosphere_is_evaluated_at_the_true_height() {
     // lower than at y by Δρ/ρ = −(x²/(2a))/H_ρ to first order, with H_ρ the
     // density scale height −ρ/(dρ/dz) of the standard atmosphere.
     //
-    // With constant C_D and flat fire, dV/dx = −Ĉ V (V/v_x) − g sin θ/v_x,
-    // Ĉ = ρ π C_D/(8C) (McCoy (6.5)), so the first-order change of ln V is
-    // δ ln V(X) = −∫₀^X δĈ dx = Ĉ₀ X³/(6 a H_ρ), against the same shot with
-    // constant gravity equal to the muzzle value (and so the atmosphere at
-    // y). Neglected, each relative to the effect: the variation of Ĉ and
-    // H_ρ along the path through y (|y| ≤ 50 m: about |y|/H_ρ ≈ 5e-3 for
-    // Ĉ, under 1e-3 for H_ρ); 1/cos θ and the gravity term's feedback
-    // (2g tan θ/V² ≈ 1e-6 per metre over the range: under 2e-3); the
-    // gravity gradient's own change of the speed (v_y δv_y/V with
-    // δv_y ≲ 1e-5 m/s: under 1e-4); the x²y/a² and x⁴/a³ terms of the
-    // height and the second-order terms in δρ (under 1e-4). Allowed: 1 %.
+    // The difference ln(V_n/V_c) between the shot with normal gravity and
+    // the same shot with constant gravity equal to the muzzle value also
+    // holds the gravity gradient's own change of the speed (v_y δv_y/V,
+    // with δg ≈ 3.1e-6 s⁻² |y| over about 3 s of flight: a few parts in
+    // 10³ of the atmosphere effect). That part is removed by subtracting
+    // the same difference in a uniform atmosphere (the sea-level air of
+    // the standard atmosphere), where the height of the air does not
+    // matter.
+    //
+    // With constant C_D, d ln V/dx = −Ĉ/cos θ − g tan θ/V², Ĉ = ρ π C_D/(8C)
+    // (McCoy (6.5)), θ the path angle. To first order in Δρ, with Ĉ and H_ρ
+    // at the muzzle and θ = 0,
+    //
+    // δ ln V(X) = ∫₀^X Ĉ x²/(2a H_ρ) dx = Ĉ₀ X³/(6 a H_ρ).
+    //
+    // The path is fired flat, so it descends with y, θ < 0 and |y|, |θ|
+    // growing with x. Neglected, relative to the effect, bounded at each
+    // range X with the constant-gravity point there (y_X, V_X, t_X):
+    // raising it
+    //   (a) Ĉ ∝ ρ(y) above Ĉ₀: at most ρ(y_X)/ρ₀ − 1;
+    //   (c) 1/cos θ − 1: at most tan²θ_X/2;
+    // lowering it
+    //   (b) H_ρ(y) above H_ρ(0) (the air is warmer below): at most
+    //       1 − H_ρ(0)/H_ρ(y_X);
+    //   (d) the feedback of the gravity term: V² → V²(1 + 2 δ ln V) adds
+    //       2g tan θ/V² · δ ln V to d(δ ln V)/dx; with δ ln V ∝ x³ and
+    //       |tan θ|/V² growing with x this is at most
+    //       ∫₀^X 2g |tan θ_X|/V_X² (x/X)³ dx = g |tan θ_X| X/(2V_X²);
+    //   (e) the change of the path angle: drag does not turn the path, but
+    //       dθ/dt = −g cos θ/V makes δθ = ∫ g δ ln V/V dt
+    //       ≤ g t_X δ ln V_X/(4V_X), which adds at most g δθ/V² to
+    //       d(δ ln V)/dx: in all at most (g X/(5V_X²)) (g t_X/(4V_X)).
+    // tan θ_X is bounded by integrating d tan θ/dx = −g/v_x²:
+    // |tan θ_X| ≤ g X/(V_X² cos²θ_X) ≤ 1.02 g X/V_X² while |tan θ_X| < 0.14
+    // (checked). Further, under 1e-4 together: the x²y/a² and x⁴/a³ terms
+    // of the height, the second-order terms in Δρ, the change of y by the
+    // two effects (δy/H_ρ against x²/(2aH_ρ)), and the difference between
+    // the gravity effects in the two atmospheres (about |y|/H_ρ of a few
+    // parts in 10³). The terms of each sign add; the tolerance is the
+    // larger sum plus 1e-4.
     let cd = 0.2;
     let c = ArealDensity::from_kilograms_per_square_meter(400.0);
     let v0 = 800.0;
-    let shot = |gravity: Option<NormalGravity>, integrator: Integrator| {
-        let base = Shot::new(
-            Projectile::new(
-                ConstantDrag::new(cd).unwrap(),
-                BallisticCoefficient::new(c).unwrap(),
-            ),
-            StandardAtmosphere::new(),
-            Velocity::from_meters_per_second(v0),
-        )
-        .with_integrator(integrator);
-        match gravity {
-            Some(n) => base.with_normal_gravity(n),
-            None => base.with_gravity(Acceleration::from_meters_per_second_squared(g(0.0, 0.0))),
-        }
-    };
     let ranges: Vec<Length> = [500.0, 1000.0, 1500.0, 2000.0]
         .iter()
         .map(|&r| Length::from_meters(r))
         .collect();
-    let normal = shot(Some(field(0.0, 0.0, 90.0)), tight())
-        .trajectory(&ranges)
-        .unwrap();
-    let constant = shot(None, tight()).trajectory(&ranges).unwrap();
+    let standard = speed_effect(StandardAtmosphere::new(), cd, c, v0, &ranges);
+    let uniform = speed_effect(sea_level_air(), cd, c, v0, &ranges);
     let atmosphere = StandardAtmosphere::new();
     let density = |z: f64| {
         atmosphere
@@ -694,18 +817,32 @@ fn atmosphere_is_evaluated_at_the_true_height() {
             .density
             .kilograms_per_cubic_meter()
     };
+    let scale_height = |z: f64| -2.0 * 10.0 * density(z) / (density(z + 10.0) - density(z - 10.0));
     let rho0 = density(0.0);
-    let scale_height = -2.0 * 10.0 * rho0 / (density(10.0) - density(-10.0));
+    let h0 = scale_height(0.0);
     let c_hat = rho0 * core::f64::consts::PI * cd / (8.0 * c.kilograms_per_square_meter());
-    for (n, k) in normal.iter().zip(&constant) {
-        let x = n.range.meters();
-        let expected = c_hat * x.powi(3) / (6.0 * A * scale_height);
-        let got = (n.velocity.meters_per_second() / k.velocity.meters_per_second()).ln();
-        assert!(
-            rel(got, expected) < 1e-2,
-            "at {x} m: δ ln V {got} vs {expected}"
+    let g0 = g(0.0, 0.0);
+    for ((with_air, k), (gravity_only, _)) in standard.iter().zip(&uniform) {
+        let x = k.range.meters();
+        let (y, v, t) = (
+            k.height.meters(),
+            k.velocity.meters_per_second(),
+            k.time.seconds(),
         );
-        assert!(k.height.meters() > -50.0);
+        assert!(y < 0.0);
+        let tan_theta = 1.02 * g0 * x / (v * v);
+        assert!(tan_theta < 0.14);
+        let raising = (density(y) / rho0 - 1.0) + 0.5 * tan_theta * tan_theta;
+        let lowering = (1.0 - h0 / scale_height(y))
+            + g0 * tan_theta * x / (2.0 * v * v)
+            + g0 * x / (5.0 * v * v) * (g0 * t / (4.0 * v));
+        let tolerance = raising.max(lowering) + 1e-4;
+        let expected = c_hat * x.powi(3) / (6.0 * A * h0);
+        let got = with_air - gravity_only;
+        assert!(
+            rel(got, expected) < tolerance,
+            "at {x} m: δ ln V {got} vs {expected}, tolerance {tolerance}"
+        );
     }
 }
 
@@ -733,8 +870,9 @@ fn default_integrator_converges_with_normal_gravity_and_a_varying_atmosphere() {
     // gravity, whose height above the ellipsoid (rounded to about 1e-9 m)
     // now also sets the altitude of the atmosphere: height within 1 µm of
     // the tight reference and under 1/100 of the effect of 1 ft/s of
-    // muzzle velocity, time and speed to the level of the default relative
-    // tolerance (1e-8, as in `analytic_drag.rs`; this drag table's
+    // muzzle velocity, time and speed to the level of the accumulated
+    // error at the default tolerances, about 1e-8 (as in
+    // `analytic_drag.rs`; this drag table's
     // corners keep the speed error of this shot above 1e-9 with constant
     // gravity too) and the speed error under 1/100 of its 1 ft/s effect.
     // The irregular rounding of the height must neither raise the errors
