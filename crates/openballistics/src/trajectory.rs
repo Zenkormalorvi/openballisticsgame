@@ -2321,16 +2321,20 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         }
 
         while let Some(&target) = targets.peek() {
+            // Direction of horizontal motion at the start of the step (see
+            // `horizontal_direction`; it differs from the sign of V_x only
+            // when V_x is exactly zero).
+            let direction = self.horizontal_direction(&s, &regime)?;
             // At or past a wind discontinuity in the direction of motion:
             // enter the next interval (the band is found afresh because the
             // air-relative velocity jumps with the wind).
-            if s.x >= regime.wind_to && (s.x > regime.wind_to || s.vx > 0.0) {
+            if s.x >= regime.wind_to && (s.x > regime.wind_to || direction > 0.0) {
                 regime.wind_from = regime.wind_to;
                 regime.wind_to = self.next_wind_discontinuity(regime.wind_to);
                 regime.band = bc.band_of(self.airspeed(&s, &regime)?);
                 continue;
             }
-            if s.x <= regime.wind_from && (s.x < regime.wind_from || s.vx < 0.0) {
+            if s.x <= regime.wind_from && (s.x < regime.wind_from || direction < 0.0) {
                 regime.wind_to = regime.wind_from;
                 regime.wind_from = self.previous_wind_discontinuity(regime.wind_from);
                 regime.band = bc.band_of(self.airspeed(&s, &regime)?);
@@ -2395,14 +2399,14 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     earliest = Some((h_star, Event::Band { next_band }));
                 }
             }
-            if s.vx > 0.0 && candidate.x >= regime.wind_to {
+            if direction > 0.0 && candidate.x >= regime.wind_to {
                 let boundary = regime.wind_to;
                 let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(st.x - boundary))?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
                     earliest = Some((h_star, Event::Wind(boundary)));
                 }
             }
-            if s.vx < 0.0 && candidate.x < regime.wind_from {
+            if direction < 0.0 && candidate.x < regime.wind_from {
                 let boundary = regime.wind_from;
                 let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(boundary - st.x))?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
@@ -2464,6 +2468,22 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
 
     /// The rate that must stay positive while output ranges remain: the
     /// velocity along the line of sight, V·ℓ.
+    /// Direction of horizontal motion (+1 downrange, −1 back, 0 none) at
+    /// the start of a step: the sign of V_x, or, when V_x is exactly zero,
+    /// the sign of dV_x/dt, which then gives the sign of V_x over the start
+    /// of the step (V_x(h) = h dV_x/dt + O(h²)). Used to decide which wind
+    /// boundary the step can reach. The case where both vanish (no
+    /// horizontal motion to first order) returns 0, and no boundary is
+    /// tested in that step; a step that nevertheless moves x is caught at
+    /// the start of the next one by the interval checks.
+    fn horizontal_direction(&self, s: &State, regime: &Regime) -> Result<f64, Error> {
+        if s.vx != 0.0 {
+            return Ok(direction_of_motion(s.vx, 0.0));
+        }
+        let acceleration = self.derivative(s, regime)?.vx;
+        Ok(direction_of_motion(s.vx, acceleration))
+    }
+
     fn advance_rate(&self, s: &State) -> f64 {
         self.frame.closing_speed(s)
     }
@@ -2739,5 +2759,39 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             }
         }
         Err(Error::EventNotConverged { time_s: t })
+    }
+}
+
+/// Sign of a coordinate's motion over the start of a step from its rate
+/// `velocity` and the rate of that rate `acceleration`: the sign of the
+/// velocity, or, when it is exactly zero, the sign of the acceleration
+/// (x(h) − x(0) = v h + a h²/2 + O(h³)); 0 when both are zero.
+fn direction_of_motion(velocity: f64, acceleration: f64) -> f64 {
+    let leading = if velocity != 0.0 {
+        velocity
+    } else {
+        acceleration
+    };
+    if leading > 0.0 {
+        1.0
+    } else if leading < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod direction_tests {
+    use super::direction_of_motion;
+
+    #[test]
+    fn velocity_decides_unless_it_is_exactly_zero() {
+        assert_eq!(direction_of_motion(3.0, -100.0), 1.0);
+        assert_eq!(direction_of_motion(-1e-300, 100.0), -1.0);
+        assert_eq!(direction_of_motion(0.0, -2.0), -1.0);
+        assert_eq!(direction_of_motion(0.0, 5e-300), 1.0);
+        assert_eq!(direction_of_motion(-0.0, 0.0), 0.0);
+        assert_eq!(direction_of_motion(0.0, f64::NAN), 0.0);
     }
 }
