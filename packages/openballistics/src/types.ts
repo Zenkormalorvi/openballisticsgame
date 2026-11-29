@@ -119,6 +119,10 @@ export interface Twist {
  * plus `magnusForce` for the `lieskeReiter` and `bradley` yaw of repose and
  * `magnusMoment` (or `yawDependentMagnusMoment`) for `lieskeReiter`. The
  * yaw dependence of drag, overturning moment and Magnus moment is optional.
+ * The six-degree-of-freedom model needs `spinDamping`, `liftForce`,
+ * `magnusForce`, `pitchDampingForce`, `yawDrag`, `overturningMoment`,
+ * `overturningMomentYawTerm`, `pitchDamping` and `magnusMoment` (or
+ * `yawDependentMagnusMoment`); a table of zeros neglects a term.
  *
  * Tables should span the flight's Mach numbers and are never
  * extrapolated. `spinDamping` enters the integrated state, so a flight
@@ -164,6 +168,11 @@ export interface SpinProperties {
    * used by the modified point-mass model in place of `magnusMoment`.
    */
   readonly yawDependentMagnusMoment?: YawCoefficientTable;
+  /**
+   * Pitch damping force coefficient sum C_Nq + C_Nα̇ (six-degree-of-freedom
+   * model, which requires it; a table of zeros neglects it).
+   */
+  readonly pitchDampingForce?: CoefficientTable;
 }
 
 /**
@@ -331,6 +340,17 @@ export type Integrator =
       readonly velocityTolerance?: number;
       /** Absolute tolerance for the spin rate, rad/s. */
       readonly spinTolerance?: number;
+      /**
+       * Absolute tolerance for the axis vector components of the
+       * six-degree-of-freedom model (dimensionless). Default 1e-10.
+       */
+      readonly axisTolerance?: number;
+      /**
+       * Absolute tolerance for the components of the angular momentum
+       * divided by the transverse moment of inertia, H/I_y, of the
+       * six-degree-of-freedom model, rad/s. Default 1e-9.
+       */
+      readonly angularMomentumTolerance?: number;
     }
   | {
       readonly kind: "fixed";
@@ -361,6 +381,14 @@ export type YawOfRepose = "lieskeReiter" | "classical" | "bradley";
  *   It neglects the transient yawing motion, needs a gyroscopically
  *   stable projectile and assumes a small yaw of repose (see
  *   `yawOfReposeLimit`).
+ * - `sixDegreesOfFreedom`: the rigid-body model of McCoy §9.1–9.3 (research
+ *   mode): the axis direction and angular momentum are integrated with the
+ *   position and velocity under the full force and moment system, so the
+ *   yawing motion after launch, the yaw of repose, coning, spin drift and
+ *   aerodynamic jump all follow from the motion. Needs `projectile.spin`
+ *   with the tables listed under {@link SpinProperties}, a single
+ *   ballistic coefficient (no bands) and `aerodynamicJump` off. Much
+ *   slower than the other models.
  */
 export type Model =
   | { readonly kind: "pointMass" }
@@ -368,6 +396,30 @@ export type Model =
       readonly kind: "modifiedPointMass";
       /** Default `"lieskeReiter"`. */
       readonly yawOfRepose?: YawOfRepose;
+    }
+  | {
+      readonly kind: "sixDegreesOfFreedom";
+      /**
+       * Initial pitch of the axis above the bore, rad (vertical sense of
+       * the earth frame), strictly between −π/2 and π/2. Default 0.
+       */
+      readonly pitch?: number;
+      /**
+       * Initial yaw of the axis to the right of the bore, rad (horizontal
+       * sense of the earth frame), strictly between −π/2 and π/2. Default 0.
+       */
+      readonly yaw?: number;
+      /**
+       * Initial angular velocity about the upward axis perpendicular to the
+       * projectile's axis, rad/s; positive turns the nose to the left
+       * (McCoy's ω_y0). Default 0.
+       */
+      readonly angularVelocityAboutY?: number;
+      /**
+       * Initial angular velocity about the horizontal rightward axis, rad/s;
+       * positive turns the nose up (McCoy's ω_z0). Default 0.
+       */
+      readonly angularVelocityAboutZ?: number;
     };
 
 /**
@@ -496,6 +548,38 @@ export interface TrajectoryPoint {
    * rad, defined like `yawOfReposeVertical`.
    */
   readonly yawOfReposeHorizontal?: number;
+  /**
+   * Total angle of attack α_t between the axis and the velocity relative to
+   * the air, rad. Present with the six-degree-of-freedom model.
+   */
+  readonly angleOfAttack?: number;
+  /**
+   * Vertical component of the angle of attack (McCoy's pitch α, nose up
+   * positive), rad, defined like `yawOfReposeVertical`.
+   */
+  readonly angleOfAttackVertical?: number;
+  /**
+   * Horizontal component of the angle of attack (McCoy's yaw β, nose right
+   * positive), rad, defined like `yawOfReposeVertical`.
+   */
+  readonly angleOfAttackHorizontal?: number;
+  /**
+   * Unit vector along the projectile's axis (tail to nose), components
+   * (downrange, up, right). Present with the six-degree-of-freedom model.
+   */
+  readonly axis?: readonly [number, number, number];
+  /**
+   * Angular velocity of the projectile relative to the earth frame,
+   * components (downrange, up, right), rad/s. Present with the
+   * six-degree-of-freedom model.
+   */
+  readonly angularVelocity?: readonly [number, number, number];
+  /**
+   * Largest departure |x·x − 1| of the integrated axis vector from unit
+   * length up to this point (an integration accuracy check). Present with
+   * the six-degree-of-freedom model.
+   */
+  readonly axisLengthError?: number;
 }
 
 /** The desired point of impact relative to the line of sight, m. */

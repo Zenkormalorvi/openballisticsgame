@@ -85,9 +85,11 @@
 //! motion is large, notably near the summit of a very high-angle
 //! trajectory (McCoy p. 212), and it needs a gyroscopically stable
 //! projectile: a state with S_g ≤ 1 is an error
-//! ([`Error::GyroscopicallyUnstable`]). Unlike McCoy's derivation, the
-//! Coriolis acceleration and the rate of change of the wind seen by the
-//! projectile are kept in the moment balance (see [`YawOfRepose`]).
+//! ([`Error::GyroscopicallyUnstable`]). Unlike McCoy's derivation (and
+//! Lieske and Reiter's), the rotation of the earth (through the inertial
+//! rate of turn of the flight path and the inertial spin) and the rate of
+//! change of the wind seen by the projectile are kept in the moment balance
+//! (see [`YawOfRepose`]).
 //! The model assumes a small yaw of repose; above the shot's limit
 //! ([`Shot::with_yaw_of_repose_limit`], default 5°) the result is
 //! [`Error::YawOfReposeTooLarge`].
@@ -106,6 +108,24 @@
 //! The data the model needs are listed under [`Model::ModifiedPointMass`]
 //! and [`YawOfRepose`]; a missing table is
 //! [`Error::MissingProjectileData`], checked before integration.
+//!
+//! # Six-degree-of-freedom model
+//!
+//! With the `six-dof` feature, `Model::SixDegreesOfFreedom` integrates the
+//! rigid-body equations of McCoy Ch. 9, §9.1–9.3 (originally Lieske and
+//! McCoy, BRL Report No. 1244): besides position and velocity, the unit
+//! vector x⃗ along the projectile's axis and its angular momentum divided by
+//! the transverse moment of inertia, h⃗ = H⃗/I_y, under the drag (zero-yaw
+//! and yaw drag), lift, Magnus and pitch damping forces and the spin
+//! damping, overturning, Magnus and pitch damping moments of McCoy (9.8)
+//! and (9.9). Nothing about the yawing motion is assumed: the epicyclic
+//! transients that follow the launch, the yaw of repose, nonlinear coning
+//! and the aerodynamic jump all come out of the integration. The model is
+//! a research tool; it needs a full set of aerodynamic coefficients and
+//! takes far more integration steps than the other models. Its equations,
+//! inputs and limits are documented with the model variant and with
+//! `SixDofLaunch`. Each output point then also reports the angle of attack
+//! and its components, the axis vector and the angular velocity.
 //!
 //! # Aerodynamic jump
 //!
@@ -180,11 +200,15 @@ use crate::units::{
 mod aim;
 mod modified;
 mod muzzle_velocity;
+#[cfg(feature = "six-dof")]
+mod six_dof;
 mod wind;
 
 pub use aim::{Lead, ZeroOffset, ZeroSolution};
 pub use modified::{Model, YawOfRepose};
 pub use muzzle_velocity::MuzzleVelocity;
+#[cfg(feature = "six-dof")]
+pub use six_dof::SixDofLaunch;
 pub use wind::{HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate};
 
 /// A ballistic coefficient, optionally varying with speed.
@@ -595,17 +619,26 @@ pub struct AdaptiveTolerances {
     position: Length,
     velocity: Velocity,
     spin: AngularVelocity,
+    #[cfg(feature = "six-dof")]
+    axis: f64,
+    #[cfg(feature = "six-dof")]
+    angular_momentum: AngularVelocity,
 }
 
 impl Default for AdaptiveTolerances {
     /// Relative 1e-10, position 1e-9 m, velocity 1e-9 m/s, spin rate
-    /// 1e-9 rad/s.
+    /// 1e-9 rad/s; with the `six-dof` feature also axis 1e-10 and angular
+    /// momentum 1e-9 rad/s.
     fn default() -> Self {
         Self {
             relative: 1e-10,
             position: Length::from_meters(1e-9),
             velocity: Velocity::from_meters_per_second(1e-9),
             spin: AngularVelocity::from_radians_per_second(1e-9),
+            #[cfg(feature = "six-dof")]
+            axis: 1e-10,
+            #[cfg(feature = "six-dof")]
+            angular_momentum: AngularVelocity::from_radians_per_second(1e-9),
         }
     }
 }
@@ -665,6 +698,41 @@ impl AdaptiveTolerances {
     pub fn spin(&self) -> AngularVelocity {
         self.spin
     }
+
+    /// Sets the absolute tolerance for the components of the unit axis
+    /// vector x⃗ of the six-degree-of-freedom model (dimensionless; default
+    /// 1e-10).
+    #[cfg(feature = "six-dof")]
+    #[must_use]
+    pub fn with_axis(mut self, axis: f64) -> Self {
+        self.axis = axis;
+        self
+    }
+
+    /// Sets the absolute tolerance for the components of h⃗ = H⃗/I_y, the
+    /// angular momentum divided by the transverse moment of inertia, of the
+    /// six-degree-of-freedom model (an angular velocity; default
+    /// 1e-9 rad/s).
+    #[cfg(feature = "six-dof")]
+    #[must_use]
+    pub fn with_angular_momentum(mut self, angular_momentum: AngularVelocity) -> Self {
+        self.angular_momentum = angular_momentum;
+        self
+    }
+
+    /// The absolute tolerance for the axis components.
+    #[cfg(feature = "six-dof")]
+    #[must_use]
+    pub fn axis(&self) -> f64 {
+        self.axis
+    }
+
+    /// The absolute tolerance for the components of h⃗ = H⃗/I_y.
+    #[cfg(feature = "six-dof")]
+    #[must_use]
+    pub fn angular_momentum(&self) -> AngularVelocity {
+        self.angular_momentum
+    }
 }
 /// One row of a trajectory table.
 ///
@@ -702,11 +770,19 @@ pub struct TrajectoryPoint {
     /// Kinetic energy relative to the ground, if the projectile mass is
     /// known.
     pub energy: Option<Energy>,
-    /// Spin rate (positive for a right-hand spin), if the projectile has
-    /// spin properties with a spin damping table.
+    /// Spin rate relative to the earth (and so to the air; positive for a
+    /// right-hand spin), if the projectile has spin properties with a spin
+    /// damping table. In the point-mass and modified point-mass models it
+    /// is the integrated spin of McCoy (10.39); in the six-degree-of-freedom
+    /// model it is the spin about the axis, p = (I_y/I_x)(h⃗·x⃗) − Ω⃗·x⃗, the
+    /// inertial spin (McCoy (9.6)) less the earth's rotation about the axis
+    /// (Ω⃗ = 0 without earth rotation).
     pub spin_rate: Option<AngularVelocity>,
     /// Gyroscopic stability factor S_g = P²/(4M) of the linear theory
-    /// (McCoy (10.85)) at this point. Greater than 1 for a gyroscopically
+    /// (McCoy (10.85)) at this point, from the spin rate and airspeed here
+    /// and the zero-yaw overturning moment coefficient C_Mα0 (in every
+    /// model, including the six-degree-of-freedom model at a non-zero angle
+    /// of attack, where the yaw term of C_Mα is not included). Greater than 1 for a gyroscopically
     /// stable spin-stabilized projectile; negative for a statically stable
     /// one (C_Mα < 0), which is gyroscopically stable at any spin.
     ///
@@ -744,6 +820,47 @@ pub struct TrajectoryPoint {
     /// sine is the component of α⃗_R along k (see
     /// [`yaw_of_repose_vertical`](Self::yaw_of_repose_vertical)).
     pub yaw_of_repose_horizontal: Option<Angle>,
+    /// The total angle of attack α_t of the six-degree-of-freedom model:
+    /// the angle between the projectile's axis x⃗ and the velocity relative
+    /// to the air v⃗ (McCoy Ch. 9, cos α_t = v⃗·x⃗/v).
+    ///
+    /// `None` with the other models and where the airspeed is zero.
+    #[cfg(feature = "six-dof")]
+    pub angle_of_attack: Option<Angle>,
+    /// The vertical component of the angle of attack (McCoy's pitch α,
+    /// positive with the nose above the air-relative velocity): the angle
+    /// whose sine is the component of x⃗ along j = k × i, with i = v⃗/v and k
+    /// horizontal and to the right (as for
+    /// [`yaw_of_repose_vertical`](Self::yaw_of_repose_vertical)).
+    ///
+    /// `None` when [`angle_of_attack`](Self::angle_of_attack) is, or when
+    /// the air-relative velocity is vertical.
+    #[cfg(feature = "six-dof")]
+    pub angle_of_attack_vertical: Option<Angle>,
+    /// The horizontal component of the angle of attack (McCoy's yaw β,
+    /// positive with the nose to the right of the air-relative velocity):
+    /// the angle whose sine is the component of x⃗ along k.
+    #[cfg(feature = "six-dof")]
+    pub angle_of_attack_horizontal: Option<Angle>,
+    /// The unit vector x⃗ along the projectile's axis (tail to nose) of the
+    /// six-degree-of-freedom model, in the earth frame of the
+    /// [module documentation](self): (downrange, up, right). `None` with
+    /// the other models.
+    #[cfg(feature = "six-dof")]
+    pub axis: Option<[f64; 3]>,
+    /// The angular velocity of the projectile relative to the earth frame,
+    /// in components (downrange, up, right), with the six-degree-of-freedom
+    /// model: the spin about the axis plus the transverse angular velocity.
+    /// `None` with the other models.
+    #[cfg(feature = "six-dof")]
+    pub angular_velocity: Option<[AngularVelocity; 3]>,
+    /// The largest departure |x⃗·x⃗ − 1| of the integrated axis vector from
+    /// unit length over the accepted steps from the muzzle to this point
+    /// (the accuracy check of McCoy (9.37)), with the six-degree-of-freedom
+    /// model. The axis is never renormalised, so this measures the
+    /// integration error. `None` with the other models.
+    #[cfg(feature = "six-dof")]
+    pub axis_length_error: Option<f64>,
 }
 
 /// A shot: a projectile fired at a muzzle velocity, with a given sight and
@@ -1109,6 +1226,49 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
                 });
             }
         }
+        #[cfg(feature = "six-dof")]
+        if let Model::SixDegreesOfFreedom(launch) = self.model {
+            six_dof::check_data(self.projectile.spin.as_ref())?;
+            launch.check()?;
+            if self.projectile.ballistic_coefficient.is_banded() {
+                return Err(Error::InvalidParameter {
+                    parameter: "ballistic coefficient",
+                    value: f64::NAN,
+                    expected: "a single ballistic coefficient: the six-degree-of-freedom model \
+                               uses the drag coefficient itself, not velocity bands",
+                });
+            }
+            if let (Integrator::FixedRungeKutta4 { step }, Some(spin)) =
+                (self.integrator, self.projectile.spin.as_ref())
+            {
+                // McCoy §9.4: about 50 steps per yaw cycle. The fast mode's
+                // frequency is at most P = I_x |p₀|/I_y.
+                let p0 = spin
+                    .twist()
+                    .spin_rate(self.muzzle_velocity)
+                    .radians_per_second();
+                let big_p = spin.axial_moment_of_inertia().kilogram_square_meters()
+                    / spin.transverse_moment_of_inertia().kilogram_square_meters()
+                    * libm::fabs(p0);
+                let h = step.seconds();
+                if big_p > 0.0 && h > 2.0 * PI / (50.0 * big_p) {
+                    return Err(Error::InvalidParameter {
+                        parameter: "time step",
+                        value: h,
+                        expected: "with the six-degree-of-freedom model, at most 1/50 of the \
+                                   fast yawing period 2π I_y/(I_x |p₀|) at the muzzle (s)",
+                    });
+                }
+            }
+            if self.aerodynamic_jump {
+                return Err(Error::InvalidParameter {
+                    parameter: "aerodynamic jump",
+                    value: 1.0,
+                    expected: "off (0) with the six-degree-of-freedom model, which computes \
+                               the jump from the motion of the projectile",
+                });
+            }
+        }
         let g = self.gravity.meters_per_second_squared();
         if !(g.is_finite() && g >= 0.0) {
             return Err(Error::InvalidParameter {
@@ -1145,6 +1305,19 @@ impl<D: DragModel, A: Atmosphere, W: WindModel> Shot<D, A, W> {
                     velocity_tolerance.meters_per_second(),
                     "a finite, positive speed (m/s)",
                 )?;
+                #[cfg(feature = "six-dof")]
+                {
+                    check_positive(
+                        "axis tolerance",
+                        tolerances.axis,
+                        "a finite, positive number",
+                    )?;
+                    check_positive(
+                        "angular momentum tolerance",
+                        tolerances.angular_momentum.radians_per_second(),
+                        "a finite, positive angular velocity (rad/s)",
+                    )?;
+                }
             }
             Integrator::FixedRungeKutta4 { step } => {
                 check_positive("time step", step.seconds(), "a finite, positive time (s)")?;
@@ -1226,9 +1399,47 @@ struct State {
     vy: f64,
     vz: f64,
     spin: f64,
+    /// The axis x⃗ of the six-degree-of-freedom model (zero otherwise).
+    #[cfg(feature = "six-dof")]
+    axis: [f64; 3],
+    /// h⃗ = H⃗/I_y of the six-degree-of-freedom model, 1/s (zero
+    /// otherwise).
+    #[cfg(feature = "six-dof")]
+    momentum: [f64; 3],
+}
+
+#[cfg(feature = "six-dof")]
+fn advanced3(a: &[f64; 3], rate: &[f64; 3], h: f64) -> [f64; 3] {
+    [a[0] + h * rate[0], a[1] + h * rate[1], a[2] + h * rate[2]]
+}
+
+#[cfg(feature = "six-dof")]
+fn weighted3(k1: &[f64; 3], k2: &[f64; 3], k3: &[f64; 3], k4: &[f64; 3]) -> [f64; 3] {
+    let w = |i: usize| -> f64 {
+        let at = |k: &[f64; 3]| k.get(i).copied().unwrap_or(0.0);
+        (at(k1) + 2.0 * at(k2) + 2.0 * at(k3) + at(k4)) / 6.0
+    };
+    [w(0), w(1), w(2)]
 }
 
 impl State {
+    /// The muzzle: the origin, at rest, no spin.
+    fn origin() -> State {
+        State {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            vz: 0.0,
+            spin: 0.0,
+            #[cfg(feature = "six-dof")]
+            axis: [0.0; 3],
+            #[cfg(feature = "six-dof")]
+            momentum: [0.0; 3],
+        }
+    }
+
     /// self + h · rate
     fn advanced(&self, rate: &State, h: f64) -> State {
         State {
@@ -1239,6 +1450,10 @@ impl State {
             vy: self.vy + h * rate.vy,
             vz: self.vz + h * rate.vz,
             spin: self.spin + h * rate.spin,
+            #[cfg(feature = "six-dof")]
+            axis: advanced3(&self.axis, &rate.axis, h),
+            #[cfg(feature = "six-dof")]
+            momentum: advanced3(&self.momentum, &rate.momentum, h),
         }
     }
 
@@ -1348,6 +1563,13 @@ struct Solver<'s, D, A, W> {
     /// The spin properties and the yaw-of-repose variant, with the
     /// modified point-mass model.
     modified: Option<(&'s SpinProperties, YawOfRepose)>,
+    /// The spin properties and the launch, with the six-degree-of-freedom
+    /// model.
+    #[cfg(feature = "six-dof")]
+    rigid: Option<(&'s SpinProperties, six_dof::SixDofLaunch)>,
+    /// The largest |x⃗·x⃗ − 1| over the accepted states so far.
+    #[cfg(feature = "six-dof")]
+    axis_length_error: f64,
     steps: u64,
 }
 
@@ -1427,15 +1649,24 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 .projectile
                 .spin
                 .as_ref()
-                .filter(|p| p.spin_damping().is_some()),
+                .filter(|p| p.spin_damping().is_some() && !shot.model.is_rigid_body()),
             modified: match shot.model {
-                Model::PointMass => None,
                 Model::ModifiedPointMass { yaw_of_repose } => shot
                     .projectile
                     .spin
                     .as_ref()
                     .map(|spin| (spin, yaw_of_repose)),
+                _ => None,
             },
+            #[cfg(feature = "six-dof")]
+            rigid: match shot.model {
+                Model::SixDegreesOfFreedom(launch) => {
+                    shot.projectile.spin.as_ref().map(|spin| (spin, launch))
+                }
+                _ => None,
+            },
+            #[cfg(feature = "six-dof")]
+            axis_length_error: 0.0,
             steps: 0,
         }
     }
@@ -1500,6 +1731,10 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             vy: -k * uy - self.shot.gravity.meters_per_second_squared(),
             vz: -k * uz,
             spin: 0.0,
+            #[cfg(feature = "six-dof")]
+            axis: [0.0; 3],
+            #[cfg(feature = "six-dof")]
+            momentum: [0.0; 3],
         };
         if let Some([ox, oy, oz]) = self.rotation {
             // Coriolis acceleration Λ = −2 Ω × V with V relative to the
@@ -1524,6 +1759,27 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             rate.vy += repose.acceleration[1];
             rate.vz += repose.acceleration[2];
         }
+        #[cfg(feature = "six-dof")]
+        if let Some((properties, _)) = self.rigid {
+            // McCoy (9.7)–(9.9): the remaining aerodynamic forces, and the
+            // rates of the axis and of the angular momentum.
+            let rigid = six_dof::rates(
+                properties,
+                &six_dof::RigidInputs {
+                    density: air.density.kilograms_per_cubic_meter(),
+                    mach,
+                    air_velocity: [ux, uy, uz],
+                    axis: s.axis,
+                    momentum: s.momentum,
+                    rotation: self.rotation.unwrap_or([0.0; 3]),
+                },
+            )?;
+            rate.vx += rigid.acceleration[0];
+            rate.vy += rigid.acceleration[1];
+            rate.vz += rigid.acceleration[2];
+            rate.axis = rigid.axis;
+            rate.momentum = rigid.momentum;
+        }
         Ok(rate)
     }
 
@@ -1541,12 +1797,23 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         let Some((spin, variant)) = self.modified else {
             return Ok(None);
         };
-        // G⃗ = g⃗ + Λ⃗ − dW⃗/dt: the non-aerodynamic part of dv⃗/dt.
+        // G⃗ = g⃗ + Λ⃗ + Ω⃗ × v⃗ − dW⃗/dt: the non-aerodynamic part of the
+        // inertial turning of v⃗ (see [`modified`]), and the inertial spin
+        // p + Ω⃗·i of the gyroscopic term.
         let mut forcing = [0.0, -self.shot.gravity.meters_per_second_squared(), 0.0];
+        let mut gyroscopic_spin = s.spin;
         if let Some([ox, oy, oz]) = self.rotation {
             forcing[0] += -2.0 * (oy * s.vz - oz * s.vy);
             forcing[1] += -2.0 * (oz * s.vx - ox * s.vz);
             forcing[2] += -2.0 * (ox * s.vy - oy * s.vx);
+            let [ux, uy, uz] = air_velocity;
+            forcing[0] += oy * uz - oz * uy;
+            forcing[1] += oz * ux - ox * uz;
+            forcing[2] += ox * uy - oy * ux;
+            let speed = libm::sqrt(ux * ux + uy * uy + uz * uz);
+            if speed > 0.0 {
+                gyroscopic_spin += (ox * ux + oy * uy + oz * uz) / speed;
+            }
         }
         let w = self.shot.wind.wind_rate(
             Self::wind_range(s, regime),
@@ -1565,6 +1832,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 mach,
                 air_velocity,
                 spin: s.spin,
+                gyroscopic_spin,
                 forcing,
                 limit: self.shot.yaw_of_repose_limit.radians(),
             },
@@ -1585,6 +1853,10 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             vy: (k1.vy + 2.0 * k2.vy + 2.0 * k3.vy + k4.vy) / 6.0,
             vz: (k1.vz + 2.0 * k2.vz + 2.0 * k3.vz + k4.vz) / 6.0,
             spin: (k1.spin + 2.0 * k2.spin + 2.0 * k3.spin + k4.spin) / 6.0,
+            #[cfg(feature = "six-dof")]
+            axis: weighted3(&k1.axis, &k2.axis, &k3.axis, &k4.axis),
+            #[cfg(feature = "six-dof")]
+            momentum: weighted3(&k1.momentum, &k2.momentum, &k3.momentum, &k4.momentum),
         };
         Ok(s.advanced(&weighted, h))
     }
@@ -1617,6 +1889,19 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 Some(repose) => repose_angles(&repose.yaw, &air_velocity),
                 None => (None, None, None),
             };
+        #[cfg(feature = "six-dof")]
+        let rigid = self.rigid.map(|(properties, _)| {
+            let rotation = self.rotation.unwrap_or([0.0; 3]);
+            let w = six_dof::angular_velocity(properties, &s.axis, &s.momentum, &rotation);
+            (
+                six_dof::attitude(&s.axis, &air_velocity),
+                [
+                    AngularVelocity::from_radians_per_second(w[0]),
+                    AngularVelocity::from_radians_per_second(w[1]),
+                    AngularVelocity::from_radians_per_second(w[2]),
+                ],
+            )
+        });
         Ok(TrajectoryPoint {
             range: Length::from_meters(range),
             horizontal_range: Length::from_meters(s.x),
@@ -1634,6 +1919,18 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             yaw_of_repose,
             yaw_of_repose_vertical,
             yaw_of_repose_horizontal,
+            #[cfg(feature = "six-dof")]
+            angle_of_attack: rigid.and_then(|((total, _, _), _)| total),
+            #[cfg(feature = "six-dof")]
+            angle_of_attack_vertical: rigid.and_then(|((_, vertical, _), _)| vertical),
+            #[cfg(feature = "six-dof")]
+            angle_of_attack_horizontal: rigid.and_then(|((_, _, horizontal), _)| horizontal),
+            #[cfg(feature = "six-dof")]
+            axis: rigid.map(|_| s.axis),
+            #[cfg(feature = "six-dof")]
+            angular_velocity: rigid.map(|(_, w)| w),
+            #[cfg(feature = "six-dof")]
+            axis_length_error: rigid.map(|_| self.axis_length_error),
         })
     }
 
@@ -1653,8 +1950,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             return Ok((None, None, None));
         };
         let spin_rate = self
-            .spin
-            .map(|_| AngularVelocity::from_radians_per_second(s.spin));
+            .spin_rate(s)
+            .map(AngularVelocity::from_radians_per_second);
         if air.density.kilograms_per_cubic_meter() <= 0.0 {
             return Ok((spin_rate, None, None));
         }
@@ -1719,6 +2016,32 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         Ok((spin_rate, gyroscopic, dynamic))
     }
 
+    /// The spin rate at a state, when it is known: integrated (with a spin
+    /// damping table) or, with the six-degree-of-freedom model, from h⃗ and
+    /// x⃗.
+    fn spin_rate(&self, s: &State) -> Option<f64> {
+        #[cfg(feature = "six-dof")]
+        if let Some((properties, _)) = self.rigid {
+            return Some(six_dof::spin_rate(
+                properties,
+                &s.axis,
+                &s.momentum,
+                &self.rotation.unwrap_or([0.0; 3]),
+            ));
+        }
+        self.spin.map(|_| s.spin)
+    }
+
+    /// Records the departure of the axis from unit length at an accepted
+    /// state (six-degree-of-freedom model).
+    #[cfg(feature = "six-dof")]
+    fn track(&mut self, s: &State) {
+        if self.rigid.is_some() {
+            let e = libm::fabs(six_dof::dot(&s.axis, &s.axis) - 1.0);
+            self.axis_length_error = libm::fmax(self.axis_length_error, e);
+        }
+    }
+
     fn count_step(&mut self) -> Result<(), Error> {
         self.steps += 1;
         if self.steps > self.shot.max_steps {
@@ -1768,15 +2091,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             .ok_or(Error::MissingProjectileData {
                 data: "spin properties (for the aerodynamic jump)",
             })?;
-        let muzzle = State {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-            vx: 0.0,
-            vy: 0.0,
-            vz: 0.0,
-            spin: 0.0,
-        };
+        let muzzle = State::origin();
         let air = self.air(&muzzle)?;
         let w = self
             .shot
@@ -1818,9 +2133,6 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         let v0 = self.shot.muzzle_velocity.meters_per_second();
         let launch = self.launch_direction()?;
         let mut s = State {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
             vx: v0 * launch[0],
             vy: v0 * launch[1],
             vz: v0 * launch[2],
@@ -1829,7 +2141,28 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     .spin_rate(self.shot.muzzle_velocity)
                     .radians_per_second()
             }),
+            ..State::origin()
         };
+        #[cfg(feature = "six-dof")]
+        if let Some((properties, launch_state)) = self.rigid {
+            // McCoy (9.21)–(9.31): the axis and angular momentum at the
+            // muzzle, from the bore (the launch direction: the aerodynamic
+            // jump option is refused with this model).
+            let p0 = properties
+                .twist()
+                .spin_rate(self.shot.muzzle_velocity)
+                .radians_per_second();
+            let (axis, momentum) = six_dof::initial_conditions(
+                properties,
+                &launch_state,
+                &launch,
+                p0,
+                &self.rotation.unwrap_or([0.0; 3]),
+            )?;
+            s.axis = axis;
+            s.momentum = momentum;
+            self.track(&s);
+        }
         let mut t = 0.0_f64;
         let bc = &self.shot.projectile.ballistic_coefficient;
         // The wind interval [wind_from, wind_to) containing the muzzle.
@@ -1950,11 +2283,15 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     });
                 }
                 s = candidate;
+                #[cfg(feature = "six-dof")]
+                self.track(&s);
                 t += h_taken;
                 h = h_next;
                 continue;
             };
             s = self.propagate(&s, h_star, &regime)?;
+            #[cfg(feature = "six-dof")]
+            self.track(&s);
             t += h_star;
             match event {
                 Event::Range(x) => {
@@ -2113,6 +2450,11 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 let atol_p = tolerances.position.meters();
                 let atol_v = tolerances.velocity.meters_per_second();
                 let atol_s = tolerances.spin.radians_per_second();
+                #[cfg(feature = "six-dof")]
+                let (atol_axis, atol_momentum) = (
+                    tolerances.axis,
+                    tolerances.angular_momentum.radians_per_second(),
+                );
                 let mut h = h;
                 loop {
                     let trial = self
@@ -2150,6 +2492,28 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                             atol + relative_tolerance * libm::fmax(libm::fabs(*a), libm::fabs(*y0));
                         let e = libm::fabs(a - b) / 15.0 / scale;
                         norm = libm::fmax(norm, e);
+                    }
+                    #[cfg(feature = "six-dof")]
+                    if self.rigid.is_some() {
+                        let pairs = half
+                            .axis
+                            .iter()
+                            .zip(full.axis.iter())
+                            .zip(s.axis.iter())
+                            .map(|((a, b), y0)| (*a, *b, *y0, atol_axis))
+                            .chain(
+                                half.momentum
+                                    .iter()
+                                    .zip(full.momentum.iter())
+                                    .zip(s.momentum.iter())
+                                    .map(|((a, b), y0)| (*a, *b, *y0, atol_momentum)),
+                            );
+                        for (a, b, y0, atol) in pairs {
+                            let scale = atol
+                                + relative_tolerance * libm::fmax(libm::fabs(a), libm::fabs(y0));
+                            let e = libm::fabs(a - b) / 15.0 / scale;
+                            norm = libm::fmax(norm, e);
+                        }
                     }
                     if !norm.is_finite() {
                         return Err(Error::NonFiniteState { time_s: t });

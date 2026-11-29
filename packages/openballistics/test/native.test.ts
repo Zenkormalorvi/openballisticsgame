@@ -48,7 +48,7 @@ beforeAll(async () => {
   await init();
   const output = execFileSync(
     "cargo",
-    ["run", "--quiet", "--package", "openballistics", "--example", "export_reference"],
+    ["run", "--quiet", "--package", "openballistics", "--features", "six-dof", "--example", "export_reference"],
     { cwd: REPOSITORY_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
   reference = JSON.parse(output) as { [key: string]: Json };
@@ -193,6 +193,27 @@ const modifiedShot = (yawOfRepose: YawOfRepose): Shot => ({
   elevation: units.fromMilliradians(9),
   model: { kind: "modifiedPointMass", yawOfRepose },
 });
+
+// The same data plus an (equally arbitrary) pitch damping force, with a
+// tip-off, an initial yaw and custom tolerances.
+const rigidShot: Shot = {
+  ...modifiedShot("lieskeReiter"),
+  projectile: {
+    drag: table("monotoneCubic"),
+    mass: units.fromGrains(168),
+    diameter: units.fromInches(0.308),
+    formFactor: 1.05,
+    spin: { ...modifiedSpin, pitchDampingForce: { points: [[0, 0.5], [3, -0.5]] } },
+  },
+  integrator: { kind: "adaptive", axisTolerance: 1e-9, angularMomentumTolerance: 1e-8 },
+  model: {
+    kind: "sixDegreesOfFreedom",
+    pitch: units.fromMilliradians(2),
+    yaw: units.fromMilliradians(-1),
+    angularVelocityAboutY: 10,
+    angularVelocityAboutZ: -4,
+  },
+};
 
 const coefficients: AerodynamicCoefficients = {
   drag: 0.33,
@@ -380,6 +401,8 @@ const scenarios: Record<string, () => unknown> = {
     classical: trajectory(modifiedShot("classical"), yards(100, 10)),
     bradley: trajectory(modifiedShot("bradley"), yards(100, 10)),
   }),
+
+  sixDegreesOfFreedom: () => trajectory(rigidShot, yards(100, 8)),
 
   linearStability: () => ({
     state: linearStability(spin, coefficients, 1.2, 780, 17000),

@@ -608,7 +608,12 @@ impl From<Twist> for TwistData {
 ///   C_lp, C_Lα and C_Mα, plus the Magnus force coefficient C_Npα for the
 ///   Lieske–Reiter and Bradley yaw of repose and a Magnus moment table for
 ///   the Lieske–Reiter one. Optional yaw dependence: the yaw drag C_Dδ², the
-///   yaw term C_Mα2 of C_Mα and a [`YawCoefficientTable`] for C_Mpα.
+///   yaw term C_Mα2 of C_Mα and a [`YawCoefficientTable`] for C_Mpα;
+/// - the six-degree-of-freedom model (feature `six-dof`): C_lp, C_Lα, C_Mα,
+///   C_Npα, the pitch damping force sum C_Nq + C_Nα̇, the pitch damping
+///   moment sum C_Mq + C_Mα̇, a Magnus moment table (zero-yaw or
+///   yaw-dependent), the yaw drag C_Dδ² and the yaw term C_Mα2 (tables of
+///   zeros neglect a term explicitly).
 ///
 /// The model is that of a body of revolution without canted fins (the
 /// fin-cant rolling moment of McCoy (10.8) is not part of it).
@@ -633,6 +638,7 @@ pub struct SpinProperties {
     yaw_drag: Option<CoefficientTable>,
     overturning_moment_yaw_term: Option<CoefficientTable>,
     yaw_dependent_magnus_moment: Option<YawCoefficientTable>,
+    pitch_damping_force: Option<CoefficientTable>,
 }
 
 impl SpinProperties {
@@ -680,6 +686,7 @@ impl SpinProperties {
             yaw_drag: None,
             overturning_moment_yaw_term: None,
             yaw_dependent_magnus_moment: None,
+            pitch_damping_force: None,
         })
     }
 
@@ -761,6 +768,17 @@ impl SpinProperties {
     #[must_use]
     pub fn with_yaw_dependent_magnus_moment(mut self, table: YawCoefficientTable) -> Self {
         self.yaw_dependent_magnus_moment = Some(table);
+        self
+    }
+
+    /// Sets the pitch damping force coefficient sum C_Nq + C_Nα̇ versus
+    /// Mach number: the normal force due to the transverse angular velocity
+    /// of the axis, McCoy (9.8). Used by the six-degree-of-freedom model,
+    /// which requires it; for most bullets it is small and often not
+    /// measured, and a table of zeros states that it is neglected.
+    #[must_use]
+    pub fn with_pitch_damping_force(mut self, table: CoefficientTable) -> Self {
+        self.pitch_damping_force = Some(table);
         self
     }
 
@@ -846,6 +864,12 @@ impl SpinProperties {
     #[must_use]
     pub fn yaw_dependent_magnus_moment(&self) -> Option<&YawCoefficientTable> {
         self.yaw_dependent_magnus_moment.as_ref()
+    }
+
+    /// The pitch damping force coefficient sum table, if given.
+    #[must_use]
+    pub fn pitch_damping_force(&self) -> Option<&CoefficientTable> {
+        self.pitch_damping_force.as_ref()
     }
 
     /// The coefficients of the linear theory at a Mach number, with the
@@ -956,6 +980,8 @@ struct SpinPropertiesData {
     overturning_moment_yaw_term: Option<CoefficientTable>,
     #[serde(default)]
     yaw_dependent_magnus_moment: Option<YawCoefficientTable>,
+    #[serde(default)]
+    pitch_damping_force: Option<CoefficientTable>,
 }
 
 #[cfg(feature = "serde")]
@@ -978,6 +1004,7 @@ impl TryFrom<SpinPropertiesData> for SpinProperties {
         s.yaw_drag = d.yaw_drag;
         s.overturning_moment_yaw_term = d.overturning_moment_yaw_term;
         s.yaw_dependent_magnus_moment = d.yaw_dependent_magnus_moment;
+        s.pitch_damping_force = d.pitch_damping_force;
         Ok(s)
     }
 }
@@ -1000,6 +1027,7 @@ impl From<SpinProperties> for SpinPropertiesData {
             yaw_drag: s.yaw_drag,
             overturning_moment_yaw_term: s.overturning_moment_yaw_term,
             yaw_dependent_magnus_moment: s.yaw_dependent_magnus_moment,
+            pitch_damping_force: s.pitch_damping_force,
         }
     }
 }

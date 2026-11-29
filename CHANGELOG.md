@@ -9,13 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Six-degree-of-freedom rigid-body model behind the new Cargo feature
+  `six-dof`: `trajectory::Model::SixDegreesOfFreedom` and
+  `trajectory::SixDofLaunch` (initial pitch, yaw and transverse angular
+  velocities); `TrajectoryPoint::angle_of_attack`,
+  `angle_of_attack_vertical`, `angle_of_attack_horizontal`, `axis`,
+  `angular_velocity` and `axis_length_error`;
+  `AdaptiveTolerances::with_axis` and `with_angular_momentum`, with their
+  getters.
+- `SpinProperties::with_pitch_damping_force` and `pitch_damping_force`
+  (the coefficient sum C_Nq + C_Nα̇).
+- In the JavaScript package (which always includes the
+  six-degree-of-freedom model): the `sixDegreesOfFreedom` model kind, the
+  `pitchDampingForce` spin property, the `axisTolerance` and
+  `angularMomentumTolerance` integrator settings, and the `angleOfAttack`,
+  `angleOfAttackVertical`, `angleOfAttackHorizontal`, `axis`,
+  `angularVelocity` and `axisLengthError` results.
 - Modified point-mass model: `trajectory::Model` (`PointMass`, the
   default, and `ModifiedPointMass`), `trajectory::YawOfRepose`
   (`LieskeReiter`, the default, `Classical` and `Bradley`) and
   `Shot::with_model`, `Shot::with_yaw_of_repose_limit` (default 5°);
   `TrajectoryPoint::yaw_of_repose`,
   `yaw_of_repose_vertical` and `yaw_of_repose_horizontal`. Spin drift is
-  the windage of the modified point-mass solution.
+  the windage of the modified point-mass solution. With the earth's
+  rotation, the yaw-of-repose balance uses the inertial rate of turn of the
+  flight path and the inertial spin (an earlier unreleased form doubled the
+  earth-rotation coupling, about 0.04 in at 1000 yd for a .308 bullet
+  fired east on the equator).
 - `SpinProperties::with_magnus_force`, `with_yaw_drag`,
   `with_overturning_moment_yaw_term` and
   `with_yaw_dependent_magnus_moment`, with their getters;

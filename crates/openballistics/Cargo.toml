@@ -15,10 +15,17 @@ default = ["std"]
 std = []
 ## Serialization of inputs and outputs with serde.
 serde = ["dep:serde"]
+## The six-degree-of-freedom rigid-body trajectory model
+## (`Model::SixDegreesOfFreedom`). Off by default.
+six-dof = []
 
 [dependencies]
 libm = "0.2"
 serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
+
+[[test]]
+name = "six_dof"
+required-features = ["six-dof"]
 
 [dev-dependencies]
 serde_json = "1"

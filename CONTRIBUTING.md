@@ -22,10 +22,18 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 cargo test --workspace --no-default-features
+cargo test -p openballistics
+cargo test -p openballistics --no-default-features
+cargo test -p openballistics --no-default-features --features six-dof
+cargo clippy -p openballistics --all-targets -- -D warnings
 cargo doc --workspace --no-deps --all-features
 sh scripts/check-license-headers.sh
 cargo deny check
 ```
+
+(The WebAssembly crate enables the optional `six-dof` feature of the core,
+so the workspace commands always build it; the `-p openballistics` commands
+check the core with and without it.)
 
 and, for the JavaScript and TypeScript package:
 

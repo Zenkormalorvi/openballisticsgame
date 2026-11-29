@@ -1,7 +1,7 @@
 # OpenBallistics
 
 OpenBallistics is an exterior ballistics library for small arms, written in
-Rust and usable from JavaScript and TypeScript through WebAssembly. It computes point-mass and modified point-mass trajectories from a drag model, a ballistic
+Rust and usable from JavaScript and TypeScript through WebAssembly. It computes point-mass, modified point-mass and (optionally) six-degree-of-freedom trajectories from a drag model, a ballistic
 coefficient and the state of the air, with every equation taken from a cited
 source and every numerical step under error control.
 
@@ -41,6 +41,15 @@ source and every numerical step under error control.
   vertical and horizontal components. Coefficients may depend on the yaw
   (yaw drag, the yaw term of the overturning moment, and a Magnus moment
   table in Mach number and angle of attack).
+- Six-degree-of-freedom rigid-body trajectories (`Model::SixDegreesOfFreedom`,
+  behind the `six-dof` Cargo feature; always available in the JavaScript
+  package): the axis direction and angular momentum are integrated with the
+  position and velocity under the full aerodynamic force and moment system
+  of McCoy (9.8) and (9.9), from a launch with optional initial yaw and
+  tip-off rates. Epicyclic yawing, nonlinear coning, spin drift and
+  aerodynamic jump come out of the motion. Each output point reports the
+  angle of attack and its components, the axis vector and the angular
+  velocity.
 - Aerodynamic jump due to the wind across the bore at the muzzle, applied
   to the launch direction when switched on.
 - Lead on a target crossing the line of sight at constant speed.
@@ -258,6 +267,26 @@ McCoy's linear-theory result (12.93), J = −k_x² (C_Lα/C_Mα)(2π/n)(W_z/V₀
 for a crosswind; when switched on it turns the launch direction. The lag
 drift of a crosswind is already part of the point-mass trajectory.
 
+### Six-degree-of-freedom model
+
+With the `six-dof` feature,
+`Shot::with_model(Model::SixDegreesOfFreedom(SixDofLaunch::default()))`
+selects the rigid-body model of McCoy, Ch. 9, §9.1–9.3. The state adds the
+unit vector along the projectile's axis and its angular momentum, so the
+yawing motion itself is computed: the fast and slow epicyclic modes after a
+tip-off at the muzzle (`SixDofLaunch` sets the initial pitch, yaw and
+transverse angular velocities in McCoy's conventions), their damping, the
+settling to the yaw of repose and nonlinear coning when the Magnus moment
+depends on the yaw. It needs `SpinProperties` with every coefficient of the
+model: spin damping, lift force, Magnus force, pitch damping force
+(`with_pitch_damping_force`; a table of zeros if it is to be neglected),
+yaw drag, overturning moment and its yaw term, pitch damping moment and
+Magnus moment; a table of zeros neglects a term explicitly, none is assumed
+zero. A fixed integration step must resolve the fast yawing motion (at
+least 50 steps per cycle, checked at the muzzle). It is a research tool: it
+takes many more integration steps than the other models, and with the
+earth's rotation it uses the exact rotating-frame form of the equations.
+
 ### Shot geometry
 
 Ranges in a trajectory table are distances along the line of sight, which
@@ -327,6 +356,15 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   no yaw-drag table is given,
   mirrors for a left-hand twist, and its three yaw-of-repose formulas agree
   where theory says they must.
+- The six-degree-of-freedom model conserves angular momentum, spin and
+  rotational energy in a vacuum and follows the closed-form torque-free
+  precession and the vacuum parabola to 1e-9; it reduces to the point-mass
+  model when the attitude exerts no force; it agrees with the modified
+  point-mass model's spin drift within 0.15 in at 1000 yd; and it reproduces
+  McCoy's Example 9.1 with a tip-off (first maximum yaw, coning amplitude and
+  rate at three ranges, stability factor and the 1000 yd zero) to the
+  printed precision, and an independent implementation of the same
+  equations to a few hundredths of a degree and inch.
 - The default integrator tolerance is tested against a much tighter reference
   and shown to keep integration error more than 100 times below the effect of
   a 1 ft/s change in muzzle velocity.
@@ -341,10 +379,14 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   verified independently before any real-world use.
 - Standard drag functions (G1, G7 and others) are not yet included; supply
   your own drag table.
-- No six-degree-of-freedom model: the modified point-mass model keeps only
-  the yaw of repose, not the transient yawing motion, and neglects the
-  pitch-damping force and moment. Gravity is constant (no variation with
-  latitude or altitude).
+- The modified point-mass model keeps only the yaw of repose, not the
+  transient yawing motion, and neglects the pitch-damping force and moment;
+  the six-degree-of-freedom model (optional feature) includes both, but
+  needs a complete set of aerodynamic coefficients and is much slower. It
+  models a rigid, symmetric projectile without canted fins or rocket
+  motor, and does not accept velocity-banded ballistic coefficients.
+  Gravity is constant (no variation with latitude or altitude) and the
+  earth is flat in all models.
 - Stability factors and the aerodynamic jump come from the linearized
   theory of yawing motion: small yaw and coefficients taken at their
   small-yaw values. The aerodynamic jump needs a gyroscopically stable

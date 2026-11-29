@@ -54,6 +54,24 @@ pub struct TrajectoryPointOutput {
     /// Horizontal component of the yaw of repose, rad.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub yaw_of_repose_horizontal: Option<f64>,
+    /// Total angle of attack, rad, with the six-degree-of-freedom model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle_of_attack: Option<f64>,
+    /// Vertical component of the angle of attack, rad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle_of_attack_vertical: Option<f64>,
+    /// Horizontal component of the angle of attack, rad.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle_of_attack_horizontal: Option<f64>,
+    /// Unit axis vector (downrange, up, right).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis: Option<[f64; 3]>,
+    /// Angular velocity relative to the earth (downrange, up, right), rad/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_velocity: Option<[f64; 3]>,
+    /// Largest |x·x − 1| of the axis vector so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axis_length_error: Option<f64>,
 }
 
 impl From<&TrajectoryPoint> for TrajectoryPointOutput {
@@ -75,6 +93,18 @@ impl From<&TrajectoryPoint> for TrajectoryPointOutput {
             yaw_of_repose: p.yaw_of_repose.map(|a| a.radians()),
             yaw_of_repose_vertical: p.yaw_of_repose_vertical.map(|a| a.radians()),
             yaw_of_repose_horizontal: p.yaw_of_repose_horizontal.map(|a| a.radians()),
+            angle_of_attack: p.angle_of_attack.map(|a| a.radians()),
+            angle_of_attack_vertical: p.angle_of_attack_vertical.map(|a| a.radians()),
+            angle_of_attack_horizontal: p.angle_of_attack_horizontal.map(|a| a.radians()),
+            axis: p.axis,
+            angular_velocity: p.angular_velocity.map(|w| {
+                [
+                    w[0].radians_per_second(),
+                    w[1].radians_per_second(),
+                    w[2].radians_per_second(),
+                ]
+            }),
+            axis_length_error: p.axis_length_error,
         }
     }
 }

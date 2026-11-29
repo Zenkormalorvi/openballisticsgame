@@ -14,8 +14,8 @@ use openballistics::drag::{DragTable, Interpolation};
 use openballistics::effects::EarthRotation;
 use openballistics::stability::{CoefficientTable, SpinProperties, Twist, YawCoefficientTable};
 use openballistics::trajectory::{
-    AdaptiveTolerances, BallisticCoefficient, Integrator, Model, Projectile, Shot, Wind,
-    YawOfRepose, ZeroOffset,
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Model, Projectile, Shot, SixDofLaunch,
+    Wind, YawOfRepose, ZeroOffset,
 };
 use openballistics::units::{
     Angle, AngularVelocity, ArealDensity, Length, Mass, MomentOfInertia, Pressure, Temperature,
@@ -426,4 +426,90 @@ fn modified_point_mass_shot_equals_the_core_result() {
         r#""model": { "kind": "modifiedPointMass", "yawOfRepose": "empirical" }, "aerodynamicJump": true,"#,
     );
     assert!(read::<ShotInput>(&json).is_err());
+}
+
+#[test]
+fn six_degree_of_freedom_shot_equals_the_core_result() {
+    let extra = r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] },
+            "magnusForce": { "points": [[0, 0.3], [2.5, 0.1]] },
+            "pitchDampingForce": { "points": [[0, 0.2], [2.5, -0.4]] },
+            "yawDrag": { "points": [[0, 2.9], [2.5, 4.4]] },
+            "overturningMomentYawTerm": { "points": [[0, -4.3], [2.5, -4.4]] }"#;
+    let json = SPIN_SHOT
+        .replace(
+            r#""magnusMoment": { "points": [[0, -2.6], [2.5, -0.3]] }"#,
+            extra,
+        )
+        .replace(
+            r#""aerodynamicJump": true,"#,
+            r#""model": { "kind": "sixDegreesOfFreedom", "pitch": 0.001, "yaw": -0.002,
+                "angularVelocityAboutY": 12.0, "angularVelocityAboutZ": -3.0 },"#,
+        )
+        .replace(
+            r#""spinTolerance": 1e-8"#,
+            r#""spinTolerance": 1e-8, "axisTolerance": 1e-9, "angularMomentumTolerance": 1e-8"#,
+        );
+    let input: ShotInput = read(&json).unwrap();
+    let ranges = [100.0, 200.0];
+    let bound = api::trajectory(&input, &ranges).unwrap();
+    let launch = SixDofLaunch::default()
+        .with_pitch(Angle::from_radians(0.001))
+        .with_yaw(Angle::from_radians(-0.002))
+        .with_angular_velocity_about_y(AngularVelocity::from_radians_per_second(12.0))
+        .with_angular_velocity_about_z(AngularVelocity::from_radians_per_second(-3.0));
+    let core = core_spin_shot_with(
+        |spin| {
+            spin.with_magnus_force(CoefficientTable::new(&[(0.0, 0.3), (2.5, 0.1)]).unwrap())
+                .with_pitch_damping_force(
+                    CoefficientTable::new(&[(0.0, 0.2), (2.5, -0.4)]).unwrap(),
+                )
+                .with_yaw_drag(CoefficientTable::new(&[(0.0, 2.9), (2.5, 4.4)]).unwrap())
+                .with_overturning_moment_yaw_term(
+                    CoefficientTable::new(&[(0.0, -4.3), (2.5, -4.4)]).unwrap(),
+                )
+        },
+        Model::SixDegreesOfFreedom(launch),
+    )
+    .with_aerodynamic_jump(false)
+    .with_integrator(Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_spin(AngularVelocity::from_radians_per_second(1e-8))
+            .with_axis(1e-9)
+            .with_angular_momentum(AngularVelocity::from_radians_per_second(1e-8)),
+    ))
+    .trajectory(&ranges.map(Length::from_meters))
+    .unwrap();
+    for (b, c) in bound.iter().zip(&core) {
+        assert_eq!(b.windage.to_bits(), c.windage.meters().to_bits());
+        assert_eq!(
+            b.angle_of_attack.map(f64::to_bits),
+            c.angle_of_attack.map(|a| a.radians().to_bits())
+        );
+        assert_eq!(
+            b.angle_of_attack_vertical.map(f64::to_bits),
+            c.angle_of_attack_vertical.map(|a| a.radians().to_bits())
+        );
+        assert_eq!(
+            b.angle_of_attack_horizontal.map(f64::to_bits),
+            c.angle_of_attack_horizontal.map(|a| a.radians().to_bits())
+        );
+        assert_eq!(b.axis, c.axis);
+        assert_eq!(
+            b.angular_velocity,
+            c.angular_velocity
+                .map(|w| w.map(|x| x.radians_per_second()))
+        );
+        assert_eq!(b.axis_length_error, c.axis_length_error);
+        assert!(b.angle_of_attack.is_some());
+    }
+    // A missing table is reported by name.
+    let json = SPIN_SHOT.replace(
+        r#""aerodynamicJump": true,"#,
+        r#""model": { "kind": "sixDegreesOfFreedom" },"#,
+    );
+    let error = api::trajectory(&read(&json).unwrap(), &ranges).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("MissingProjectileData"),
+        "{error:?}"
+    );
 }

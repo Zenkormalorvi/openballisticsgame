@@ -26,7 +26,7 @@ use openballistics::stability::{
 };
 use openballistics::trajectory::{
     AdaptiveTolerances, BallisticCoefficient, HeightProfileWind, Integrator, Model, MuzzleVelocity,
-    Projectile, RangeSegmentedWind, Shot, Wind, YawOfRepose, ZeroOffset,
+    Projectile, RangeSegmentedWind, Shot, SixDofLaunch, Wind, YawOfRepose, ZeroOffset,
 };
 use openballistics::units::{
     Acceleration, Angle, AngularVelocity, ArealDensity, Density, Length, Mass, MomentOfInertia,
@@ -301,6 +301,9 @@ pub struct SpinInput {
     /// attack.
     #[serde(default)]
     pub yaw_dependent_magnus_moment: Option<YawCoefficientTableInput>,
+    /// Pitch damping force coefficient sum C_Nq + C_Nα̇.
+    #[serde(default)]
+    pub pitch_damping_force: Option<CoefficientTableInput>,
 }
 
 impl SpinInput {
@@ -343,6 +346,9 @@ impl SpinInput {
         }
         if let Some(t) = &self.yaw_dependent_magnus_moment {
             spin = spin.with_yaw_dependent_magnus_moment(t.build()?);
+        }
+        if let Some(t) = &self.pitch_damping_force {
+            spin = spin.with_pitch_damping_force(t.build()?);
         }
         Ok(spin)
     }
@@ -879,6 +885,12 @@ pub enum IntegratorInput {
         /// Spin rate tolerance, rad/s.
         #[serde(default)]
         spin_tolerance: Option<f64>,
+        /// Axis tolerance (six-degree-of-freedom model), dimensionless.
+        #[serde(default)]
+        axis_tolerance: Option<f64>,
+        /// Angular momentum tolerance (six-degree-of-freedom model), rad/s.
+        #[serde(default)]
+        angular_momentum_tolerance: Option<f64>,
     },
     /// Fixed-step RK4.
     Fixed {
@@ -902,6 +914,8 @@ impl IntegratorInput {
                 position_tolerance,
                 velocity_tolerance,
                 spin_tolerance,
+                axis_tolerance,
+                angular_momentum_tolerance,
             } => {
                 let mut tolerances = AdaptiveTolerances::default();
                 if let Some(x) = relative_tolerance {
@@ -915,6 +929,13 @@ impl IntegratorInput {
                 }
                 if let Some(x) = spin_tolerance {
                     tolerances = tolerances.with_spin(AngularVelocity::from_radians_per_second(x));
+                }
+                if let Some(x) = axis_tolerance {
+                    tolerances = tolerances.with_axis(x);
+                }
+                if let Some(x) = angular_momentum_tolerance {
+                    tolerances = tolerances
+                        .with_angular_momentum(AngularVelocity::from_radians_per_second(x));
                 }
                 Ok(Integrator::AdaptiveRungeKutta4(tolerances))
             }
@@ -956,6 +977,23 @@ pub enum ModelInput {
         #[serde(default)]
         yaw_of_repose: Option<YawOfReposeInput>,
     },
+    /// The six-degree-of-freedom model; absent launch values are zero.
+    SixDegreesOfFreedom {
+        /// Initial pitch of the axis above the bore, rad.
+        #[serde(default)]
+        pitch: Option<f64>,
+        /// Initial yaw of the axis to the right of the bore, rad.
+        #[serde(default)]
+        yaw: Option<f64>,
+        /// Initial angular velocity about the upward axis, rad/s (positive
+        /// nose left).
+        #[serde(default)]
+        angular_velocity_about_y: Option<f64>,
+        /// Initial angular velocity about the rightward axis, rad/s
+        /// (positive nose up).
+        #[serde(default)]
+        angular_velocity_about_z: Option<f64>,
+    },
 }
 
 impl ModelInput {
@@ -972,6 +1010,29 @@ impl ModelInput {
                     Some(YawOfReposeInput::Bradley) => YawOfRepose::Bradley,
                 },
             },
+            Self::SixDegreesOfFreedom {
+                pitch,
+                yaw,
+                angular_velocity_about_y,
+                angular_velocity_about_z,
+            } => {
+                let mut launch = SixDofLaunch::default();
+                if let Some(a) = pitch {
+                    launch = launch.with_pitch(Angle::from_radians(a));
+                }
+                if let Some(a) = yaw {
+                    launch = launch.with_yaw(Angle::from_radians(a));
+                }
+                if let Some(w) = angular_velocity_about_y {
+                    launch = launch
+                        .with_angular_velocity_about_y(AngularVelocity::from_radians_per_second(w));
+                }
+                if let Some(w) = angular_velocity_about_z {
+                    launch = launch
+                        .with_angular_velocity_about_z(AngularVelocity::from_radians_per_second(w));
+                }
+                Model::SixDegreesOfFreedom(launch)
+            }
         }
     }
 }

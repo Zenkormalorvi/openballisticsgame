@@ -22,18 +22,25 @@
 //! McCoy derives (9.56): with γ = cos α_t taken as 1 and the terms in
 //! d²i/dt² and the pitch-damping moment dropped (as in (9.56)),
 //!
-//! C_M α⃗_R + C_Mp b⃗ = R⃗,   b⃗ = i × α⃗_R,   R⃗ = −2 I_x p (v⃗ × dv⃗/dt) / v²,
+//! C_M α⃗_R + C_Mp b⃗ = R⃗,   b⃗ = i × α⃗_R,   R⃗ = −2 I_x p_I (i × (di/dt)_I),
 //!
-//! with C_M = ρ v² S d C_Mα and C_Mp = ρ S d² C_Mpα p v; here
-//! (v⃗ × dv⃗/dt)/v² = i × di/dt exactly. By (9.59), apart from the drag
-//! (parallel to v⃗, so it drops out of v⃗ × dv⃗/dt exactly),
-//! dv⃗/dt = L α⃗_R + N (v⃗ × α⃗_R) + G⃗ with L = ρ S C_Lα v²/(2m),
-//! N = ρ S d C_Npα p/(2m) and G⃗ = g⃗ + Λ⃗ − dW⃗/dt. Since α⃗_R ⊥ v⃗:
+//! with C_M = ρ v² S d C_Mα and C_Mp = ρ S d² C_Mpα p v. The gyroscopic
+//! term is that of the angular momentum I_x p_I i in an inertial frame: p_I
+//! is the inertial spin and (di/dt)_I the inertial rate of turn of
+//! i = v⃗/v. In the earth frame, which turns with the earth's angular
+//! velocity Ω⃗, (di/dt)_I = di/dt + Ω⃗ × i and p_I = p + Ω⃗·i (with the axis
+//! along i, as the balance assumes; p is the spin relative to the earth).
+//! Since i × di/dt = (v⃗ × dv⃗/dt)/v² and i × (Ω⃗ × i) = v⃗ × (Ω⃗ × v⃗)/v²
+//! exactly, R⃗ = −2 I_x p_I (v⃗ × (dv⃗/dt + Ω⃗ × v⃗))/v². By (9.59), apart from
+//! the drag (parallel to v⃗, so it drops out of the cross product exactly),
+//! dv⃗/dt + Ω⃗ × v⃗ = L α⃗_R + N (v⃗ × α⃗_R) + G⃗ with L = ρ S C_Lα v²/(2m),
+//! N = ρ S d C_Npα p/(2m) and G⃗ = g⃗ + Λ⃗ + Ω⃗ × v⃗ − dW⃗/dt, where
+//! Λ⃗ = −2 Ω⃗ × V⃗ is the Coriolis acceleration. Since α⃗_R ⊥ v⃗:
 //!
 //! v⃗ × (L α⃗_R) = L v b⃗,   v⃗ × (N (v⃗ × α⃗_R)) = N [v⃗ (v⃗·α⃗_R) − v² α⃗_R] = −N v² α⃗_R,
 //!
-//! so R⃗ = −k₁ L b⃗ + k₁ N v α⃗_R + R⃗′ with k₁ = 2 I_x p/v and
-//! R⃗′ = −(2 I_x p/v²)(v⃗ × G⃗). The balance becomes
+//! so R⃗ = −k₁ L b⃗ + k₁ N v α⃗_R + R⃗′ with k₁ = 2 I_x p_I/v and
+//! R⃗′ = −(2 I_x p_I/v²)(v⃗ × G⃗). The balance becomes
 //!
 //! P α⃗_R + Q b⃗ = R⃗′,   P = C_M − k₁ N v,   Q = C_Mp + k₁ L,
 //!
@@ -54,11 +61,17 @@
 //! would contract slowly or not at all, and if the secant method also fails
 //! to converge in 50 iterations that is reported as an error.
 //!
-//! Two terms the book drops in deriving (9.56) are kept, because they are
-//! exact parts of the same balance: the Coriolis acceleration in the
-//! aerodynamic part dV⃗/dt − g⃗ − Λ⃗ (McCoy neglects Λ⃗ against g⃗ there), and
+//! The book's derivation of (9.56), like that of Lieske and Reiter,
+//! neglects the rotation of the earth in the moment balance and assumes a
+//! constant wind. Both are kept here, as exact parts of the same balance:
 //! the rate of change of the wind seen by the projectile, dv⃗/dt =
-//! dV⃗/dt − dW⃗/dt (the book's derivation assumes a constant wind). The drag
+//! dV⃗/dt − dW⃗/dt, and the rotation of the earth frame, which enters
+//! through the Coriolis acceleration Λ⃗ in dv⃗/dt, the frame term Ω⃗ × v⃗ of
+//! the inertial rate of turn, and the inertial spin p_I. The two Ω⃗ terms
+//! partly cancel: for V⃗ = v⃗, Λ⃗ + Ω⃗ × v⃗ = −Ω⃗ × v⃗, so the net turning rate
+//! due to the earth's rotation is −Ω⃗ perpendicular to i, as a gyroscope
+//! fixed in inertial space sees it. (Keeping Λ⃗ without the frame term
+//! would double that coupling.) The drag
 //! term of dv⃗/dt is parallel to v⃗ and drops out of v⃗ × dv⃗/dt exactly; it
 //! is left out of that product rather than cancelled numerically.
 
@@ -89,6 +102,63 @@ pub enum Model {
         /// How the yaw of repose is computed.
         yaw_of_repose: YawOfRepose,
     },
+    /// The six-degree-of-freedom rigid-body model of McCoy Ch. 9,
+    /// §9.1–9.3 (research mode; feature `six-dof`): the position, velocity,
+    /// axis direction and angular momentum of a symmetric projectile are
+    /// integrated together under the full aerodynamic force and moment
+    /// system of McCoy (9.8) and (9.9). The yawing motion (epicyclic
+    /// transients from the launch, the yaw of repose, nonlinear coning) is
+    /// computed rather than assumed, so spin drift and aerodynamic jump are
+    /// outputs of the motion.
+    ///
+    /// The projectile needs [`SpinProperties`] with spin damping, lift
+    /// force, Magnus force, pitch damping force, yaw drag, overturning
+    /// moment, yaw term of the overturning moment, pitch damping moment and
+    /// Magnus moment tables (the yaw-dependent Magnus moment is used when
+    /// given). Each term is first order in the yawing motion the model
+    /// computes (the yaw drag of a few degrees of coning, for example, is
+    /// inches of drop at 1000 yd), so none is assumed zero: a table of
+    /// zeros neglects one explicitly. The ballistic coefficient must not be
+    /// banded, and the aerodynamic jump option must be off. With a fixed
+    /// step longer than 1/50 of 2π I_y/(I_x |p₀|), an upper bound of the
+    /// fast mode's frequency at the muzzle (McCoy §9.4: about 50 steps per
+    /// yaw cycle), the result is [`Error::InvalidParameter`].
+    ///
+    /// The model is that of a rigid body of revolution with constant mass
+    /// and inertia, without rocket or fin-cant terms. Gravity is constant
+    /// along −y in the flat-earth frame of the other models (the book's
+    /// spherical-earth approximations (9.17)–(9.18) are not used). Its
+    /// validity is that of the coefficient data: the yaw-dependent tables
+    /// are not extrapolated beyond their angles.
+    ///
+    /// The steps must resolve the yawing motion, whose fast mode for a
+    /// rifle bullet has a period of a few milliseconds; the adaptive error
+    /// control does this through the tolerances on the axis and angular
+    /// momentum ([`AdaptiveTolerances`](super::AdaptiveTolerances)), at the
+    /// cost of many more steps than the other models. With the default
+    /// tolerances the integration error in the .308 example of McCoy
+    /// Ex. 9.1 (with a 25 rad/s tip-off, coning up to 5°) is below 0.01 in
+    /// in position and 0.001° in yaw at 1000 yd, against a tight-tolerance
+    /// reference. With a fixed step the caller must choose a step well below
+    /// the period of the fast mode. The axis vector is not renormalised; the
+    /// departure of |x⃗| from 1 is reported as a check on the integration.
+    ///
+    /// The equations, conventions and initial conditions are documented on
+    /// [`SixDofLaunch`](super::SixDofLaunch), which gives the initial yaw
+    /// and angular velocity.
+    #[cfg(feature = "six-dof")]
+    SixDegreesOfFreedom(super::six_dof::SixDofLaunch),
+}
+
+impl Model {
+    /// Whether the model integrates the rigid-body attitude.
+    pub(crate) fn is_rigid_body(&self) -> bool {
+        #[cfg(feature = "six-dof")]
+        if let Self::SixDegreesOfFreedom(_) = self {
+            return true;
+        }
+        false
+    }
 }
 
 /// The formula for the yaw of repose in [`Model::ModifiedPointMass`].
@@ -118,13 +188,17 @@ pub enum Model {
 /// shot's limit ([`Shot::with_yaw_of_repose_limit`](super::Shot::with_yaw_of_repose_limit),
 /// default 5°) is [`Error::YawOfReposeTooLarge`].
 ///
-/// Two terms McCoy drops in the derivation are kept, as exact parts of the
-/// same balance: the Coriolis acceleration Λ⃗ in the aerodynamic
-/// acceleration dV⃗/dt − g⃗ − Λ⃗ (the book neglects it against g⃗), and the
-/// rate of change of the wind seen by the projectile, so that
-/// dv⃗/dt = dV⃗/dt − dW⃗/dt (the book assumes a constant wind). In
-/// Bradley's form both enter through G⃗ = g⃗ + Λ⃗ − dW⃗/dt in place of
-/// g⃗ + Λ⃗.
+/// Two effects McCoy (and Lieske and Reiter) neglect in the derivation are
+/// kept, as exact parts of the same balance: the rate of change of the wind
+/// seen by the projectile, so that dv⃗/dt = dV⃗/dt − dW⃗/dt (the book assumes
+/// a constant wind), and the rotation of the earth. The gyroscopic term
+/// needs the inertial rate of turn of the air-relative velocity, which in
+/// the earth frame is that frame's rate plus Ω⃗ × i, and the inertial spin
+/// p + Ω⃗·i; with the Coriolis acceleration Λ⃗ = −2 Ω⃗ × V⃗ in dV⃗/dt the net
+/// turning rate due to the earth is −Ω⃗ perpendicular to i. In Bradley's
+/// form these enter through G⃗ = g⃗ + Λ⃗ + Ω⃗ × v⃗ − dW⃗/dt in place of
+/// g⃗ + Λ⃗. The trajectory acceleration itself uses Λ⃗ only, as in the
+/// point-mass model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -154,9 +228,13 @@ pub(crate) struct ReposeInputs {
     pub mach: f64,
     /// Velocity relative to the air v⃗, m/s.
     pub air_velocity: [f64; 3],
-    /// Spin rate p, rad/s.
+    /// Spin rate p relative to the earth, rad/s (Magnus terms, stability).
     pub spin: f64,
-    /// The non-aerodynamic part of dv⃗/dt: g⃗ + Λ⃗ − dW⃗/dt, m/s².
+    /// Inertial spin rate p + Ω⃗·i for the gyroscopic term, rad/s (equal to
+    /// `spin` without the earth's rotation).
+    pub gyroscopic_spin: f64,
+    /// The non-aerodynamic part of the inertial turning of v⃗:
+    /// g⃗ + Λ⃗ + Ω⃗ × v⃗ − dW⃗/dt, m/s².
     pub forcing: [f64; 3],
     /// The largest yaw of repose accepted, rad (in (0, π/2)).
     pub limit: f64,
@@ -322,8 +400,9 @@ pub(crate) fn yaw_of_repose(
         )
     };
     // R⃗′ = −(2 I_x p/v²)(v⃗ × G⃗): the part of R⃗ that does not depend on α⃗_R.
-    let k1 = 2.0 * ix * p / v;
-    let r = scaled(-2.0 * ix * p / (v * v), &cross(&v_vec, &inputs.forcing));
+    let pg = inputs.gyroscopic_spin;
+    let k1 = 2.0 * ix * pg / v;
+    let r = scaled(-2.0 * ix * pg / (v * v), &cross(&v_vec, &inputs.forcing));
     let ir = cross(&i_vec, &r);
     // The balance solved exactly with the coefficients taken at sin²α_t = s2
     // (see the module documentation for the derivation).
@@ -475,6 +554,7 @@ mod tests {
             mach: 2.0,
             air_velocity: [680.0, 12.0, -3.0],
             spin: 2.0 * PI * 760.0 / Length::from_inches(12.0).meters(),
+            gyroscopic_spin: 2.0 * PI * 760.0 / Length::from_inches(12.0).meters(),
             forcing: [0.01, -9.80665, 0.02],
             limit: 5f64.to_radians(),
         }
@@ -706,6 +786,7 @@ mod tests {
         );
         let mut x = inputs();
         x.spin = 0.0;
+        x.gyroscopic_spin = 0.0;
         // A non-spinning projectile is gyroscopically unstable here.
         assert!(matches!(
             yaw_of_repose(&spin, YawOfRepose::LieskeReiter, &x),

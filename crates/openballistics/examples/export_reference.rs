@@ -13,7 +13,9 @@
 //! All values are printed in SI units (metres, seconds, radians, m/s, rad/s, J,
 //! kg/m³, K, kg/m²).
 //!
-//! Run with `cargo run --example export_reference`.
+//! Run with `cargo run --example export_reference --features six-dof` (the
+//! six-degree-of-freedom scenario is printed only with that feature, which
+//! the JavaScript package always includes).
 
 use openballistics::Error;
 use openballistics::atmosphere::{
@@ -93,6 +95,30 @@ fn points(table: &[TrajectoryPoint]) -> Value {
                 }
                 if let Some(a) = p.yaw_of_repose_horizontal {
                     row.insert("yawOfReposeHorizontal".into(), json!(a.radians()));
+                }
+                #[cfg(feature = "six-dof")]
+                {
+                    if let Some(a) = p.angle_of_attack {
+                        row.insert("angleOfAttack".into(), json!(a.radians()));
+                    }
+                    if let Some(a) = p.angle_of_attack_vertical {
+                        row.insert("angleOfAttackVertical".into(), json!(a.radians()));
+                    }
+                    if let Some(a) = p.angle_of_attack_horizontal {
+                        row.insert("angleOfAttackHorizontal".into(), json!(a.radians()));
+                    }
+                    if let Some(x) = p.axis {
+                        row.insert("axis".into(), json!(x));
+                    }
+                    if let Some(w) = p.angular_velocity {
+                        row.insert(
+                            "angularVelocity".into(),
+                            json!(w.map(|c| c.radians_per_second())),
+                        );
+                    }
+                    if let Some(e) = p.axis_length_error {
+                        row.insert("axisLengthError".into(), json!(e));
+                    }
                 }
                 Value::Object(row)
             })
@@ -495,6 +521,51 @@ fn main() -> Result<(), Error> {
         modified.insert(name.into(), trajectory(&shot, &yards(100.0, 10))?);
     }
     out.insert("modifiedPointMass".into(), Value::Object(modified));
+
+    #[cfg(feature = "six-dof")]
+    {
+        use openballistics::trajectory::SixDofLaunch;
+        // The modified point-mass data plus an (equally arbitrary) pitch
+        // damping force, with a tip-off, an initial yaw and custom
+        // tolerances.
+        let rigid = Projectile::from_mass_and_diameter(
+            table(Interpolation::MonotoneCubic)?,
+            Mass::from_grains(168.0),
+            Length::from_inches(0.308),
+            1.05,
+        )?
+        .with_spin(
+            modified_point_mass_properties()?
+                .with_pitch_damping_force(CoefficientTable::new(&[(0.0, 0.5), (3.0, -0.5)])?),
+        );
+        let shot = Shot::new(
+            rigid,
+            StandardAtmosphere::new(),
+            Velocity::from_feet_per_second(2650.0),
+        )
+        .with_wind(wind.clone())
+        .with_earth_rotation(EarthRotation::new(
+            Angle::from_degrees(47.0),
+            Angle::from_degrees(250.0),
+        )?)
+        .with_elevation(Angle::from_milliradians(9.0))
+        .with_integrator(Integrator::AdaptiveRungeKutta4(
+            AdaptiveTolerances::default()
+                .with_axis(1e-9)
+                .with_angular_momentum(AngularVelocity::from_radians_per_second(1e-8)),
+        ))
+        .with_model(Model::SixDegreesOfFreedom(
+            SixDofLaunch::default()
+                .with_pitch(Angle::from_milliradians(2.0))
+                .with_yaw(Angle::from_milliradians(-1.0))
+                .with_angular_velocity_about_y(AngularVelocity::from_radians_per_second(10.0))
+                .with_angular_velocity_about_z(AngularVelocity::from_radians_per_second(-4.0)),
+        ));
+        out.insert(
+            "sixDegreesOfFreedom".into(),
+            trajectory(&shot, &yards(100.0, 8))?,
+        );
+    }
 
     let coefficients = AerodynamicCoefficients::default()
         .with_drag(0.33)

@@ -21,6 +21,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
       - run: cargo test --workspace --no-default-features
+      - run: cargo test -p openballistics
+      - run: cargo test -p openballistics --no-default-features
+      - run: cargo test -p openballistics --no-default-features --features six-dof
+      - run: cargo clippy -p openballistics --all-targets -- -D warnings
       - run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - run: cargo doc --workspace --no-deps --all-features
         env:
@@ -44,6 +48,7 @@ jobs:
         with:
           targets: thumbv7em-none-eabihf
       - run: cargo build -p openballistics --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo build -p openballistics --no-default-features --features six-dof --target thumbv7em-none-eabihf
 
   javascript:
     runs-on: ubuntu-latest
