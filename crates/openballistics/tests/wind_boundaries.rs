@@ -30,8 +30,8 @@ use openballistics::Error;
 use openballistics::atmosphere::UniformAtmosphere;
 use openballistics::drag::ConstantDrag;
 use openballistics::trajectory::{
-    BallisticCoefficient, Projectile, RangeSegmentedWind, Shot, TrajectoryPoint, Wind, WindModel,
-    WindRate,
+    BallisticCoefficient, MIN_WIND_DISCONTINUITY_SPACING, Projectile, RangeSegmentedWind, Shot,
+    TrajectoryPoint, Wind, WindModel, WindRate,
 };
 use openballistics::units::{
     Acceleration, Angle, ArealDensity, Density, Length, Temperature, Velocity,
@@ -91,17 +91,20 @@ fn within_time_limit<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) 
         .expect("the trajectory did not return within 60 s")
 }
 
-/// A wind with one discontinuity, at x = 0: `behind` for x < 0 and `ahead`
-/// for x ≥ 0 (downrange components, m/s).
+/// A wind with one discontinuity, at x = `at` (m): `behind` for x < `at`
+/// and `ahead` for x ≥ `at` (downrange components, m/s). Unlike
+/// [`RangeSegmentedWind`] it accepts a discontinuity at or arbitrarily
+/// close to the muzzle.
 #[derive(Debug, Clone, Copy)]
-struct StepAtMuzzle {
+struct Step {
+    at: f64,
     behind: f64,
     ahead: f64,
 }
 
-impl WindModel for StepAtMuzzle {
+impl WindModel for Step {
     fn wind_at(&self, x: Length, _y: Length) -> Result<Wind, Error> {
-        Ok(downrange(if x.meters() < 0.0 {
+        Ok(downrange(if x.meters() < self.at {
             self.behind
         } else {
             self.ahead
@@ -117,15 +120,19 @@ impl WindModel for StepAtMuzzle {
         Ok(WindRate::default())
     }
     fn next_discontinuity(&self, x: Length) -> Option<Length> {
-        (x.meters() < 0.0).then(|| Length::from_meters(0.0))
+        (x.meters() < self.at).then(|| Length::from_meters(self.at))
     }
     fn previous_discontinuity(&self, x: Length) -> Option<Length> {
-        (x.meters() > 0.0).then(|| Length::from_meters(0.0))
+        (x.meters() > self.at).then(|| Length::from_meters(self.at))
     }
 }
 
 fn at_muzzle(behind: f64, ahead: f64, ranges: &[Length]) -> Result<Vec<TrajectoryPoint>, Error> {
-    let shot = vertical_shot().with_wind(StepAtMuzzle { behind, ahead });
+    let shot = vertical_shot().with_wind(Step {
+        at: 0.0,
+        behind,
+        ahead,
+    });
     let ranges = ranges.to_vec();
     within_time_limit(move || shot.trajectory(&ranges))
 }
@@ -213,6 +220,20 @@ fn a_headwind_onto_still_air_at_the_boundary_holds_the_projectile_there() {
     assert_same_trajectory(&table, &calm);
 }
 
+// `amplitude_decays`: the amplitude of an oscillation about a boundary
+// between winds of ±W (W = 5 m/s here) in the vertical shot. Near the
+// boundary b, dV_x/dt = −Ĉ|u|(V_x − W_x) = −a sgn(x − b) − k V_x with
+// k = Ĉ|u| and a = kW. With E = V_x²/2 + a|x − b|,
+// dE/dt = −k V_x² + (da/dt)|x − b|. Averaged over an oscillation in the
+// potential a|x − b| (the virial theorem gives ⟨V_x²/2⟩ = E/3 and
+// ⟨a|x − b|⟩ = 2E/3; an oscillation lasts some 0.1 ms against 1/k ≈ 1.5 s),
+// d ln E/dt = (2/3)(−k + d ln a/dt). The amplitude A = E/a therefore obeys
+// d ln A/dt = −(2/3)k − (1/3) d ln a/dt, and with d ln a/dt = d ln|u|/dt
+// = −k − g/|u| for the vertical climb (d|u|/dt = −Ĉ|u|² − g),
+// d ln A/dt = −k/3 + g/(3|u|) < 0, since drag Ĉ|u|² (above 400 m/s²) far
+// exceeds g here. So A never exceeds its value at the first crossing:
+// the distance from rest to the boundary.
+
 #[test]
 fn a_boundary_just_ahead_of_a_vertical_muzzle_is_landed_on() {
     // A 5 m/s tailwind up to x = 1 nm and a 5 m/s headwind beyond. From
@@ -222,13 +243,10 @@ fn a_boundary_just_ahead_of_a_vertical_muzzle_is_landed_on() {
     // decelerates it at about the same rate, so it turns back within about
     // v²/(2a) ≈ 1 nm of the boundary, recrosses at −v, and so on. The
     // exact solution of the piecewise equations is this oscillation about
-    // the boundary between about x = 0 and 2 nm, which a solver that lands
-    // on every crossing follows. The excursion grows only as a^(−1/3) (the action
-    // ∮V_x dx ∝ a^(1/2)A^(3/2) is an adiabatic invariant while a changes
-    // slowly), about 5 % as |u| falls from 800 to about 700 m/s by 141 m
-    // of height. A first step that ignored the boundary would carry the
-    // projectile some h²a/2 ≈ 16 nm past it with the initial step of
-    // 0.1 ms, and twice that before the headwind turned it.
+    // the boundary, of amplitude A ≤ 1 nm (see `amplitude_decays`), so x
+    // stays within [0, 2 nm]. A first step that ignored the boundary would
+    // carry the projectile some h²a/2 ≈ 16 nm past it with the initial
+    // step of 0.1 ms, and twice that before the headwind turned it.
     let boundary = 1e-9;
     let wind = RangeSegmentedWind::new(&[
         (Length::from_meters(0.0), downrange(5.0)),
@@ -239,7 +257,7 @@ fn a_boundary_just_ahead_of_a_vertical_muzzle_is_landed_on() {
     let table = within_time_limit(move || shot.trajectory(&ranges())).unwrap();
     for p in &table {
         let x = p.horizontal_range.meters();
-        assert!((x - boundary).abs() <= 1.5 * boundary, "x = {x} m");
+        assert!((x - boundary).abs() <= boundary, "x = {x} m");
     }
 }
 
@@ -305,18 +323,247 @@ fn a_boundary_reached_through_higher_order_motion_is_landed_on() {
     // 0.03 nm; behind, the tailwind (about 2 m/s at the first return, at
     // y ≈ 2 cm, and 5 m/s above 5 cm) decelerates it at Ĉ|u|·W_x ≈ 1.3 to
     // 3.3 m/s², so it turns back within about 0.07 nm, less as the tailwind
-    // grows. The growing tailwind pumps the oscillation a little: with the
-    // action ∮V_x dx ∝ V³(1/a₊ + 1/a₋) conserved while the decelerations
-    // change slowly, V² grows by at most (1.05/0.6)^(2/3) ≈ 1.45, so the
-    // excursions stay within about 0.05 nm at the requested ranges: the
-    // exact solution of the piecewise equations oscillates about the
-    // boundary from t ≈ 23 µs on. A first step of 0.1 ms that
-    // ignored the boundary would put it j h³/6 ≈ 9 nm downrange.
+    // grows. A deceleration that rises during an excursion pumps the
+    // oscillation: entering at speed v against a₁, the projectile stops
+    // after v²/(2a₁) and returns at v² a₂/a₁ if the deceleration is a₂ on
+    // the way back. While the tailwind grows, a behind the boundary rises
+    // monotonically from about 1.3 to 3.3 m/s², so over all excursions the
+    // factors multiply to at most 3.3/1.3 ≈ 2.5: V² ≤ 2.5 · (1.4e-5 m/s)²,
+    // and the excursions are at most V²/(2 · 3.3 m/s²) ≈ 0.075 nm. As |u|
+    // then falls, the drag term −k V_x and the falling |u| together shrink
+    // the excursions (see `amplitude_decays`, which applies once the
+    // tailwind is 5 m/s above 5 cm). So |x − b| stays below about 0.075 nm
+    // at the requested ranges: the exact solution of the
+    // piecewise equations oscillates about the boundary from t ≈ 23 µs on.
+    // A first step of 0.1 ms that ignored the boundary would put it
+    // j h³/6 ≈ 9 nm downrange.
     let boundary = 1e-10;
     let shot = vertical_shot().with_wind(ShearThenHeadwind { boundary });
     let table = within_time_limit(move || shot.trajectory(&ranges())).unwrap();
     for p in &table {
         let x = p.horizontal_range.meters();
         assert!((x - boundary).abs() <= boundary, "x = {x} m");
+    }
+}
+
+#[test]
+fn a_converging_boundary_within_the_landing_tolerance_is_reported() {
+    // As in the zero-speed case, but with the discontinuity a hair ahead of
+    // the muzzle. From rest a distance d behind it the projectile
+    // oscillates about it with excursions of at most d (see
+    // `amplitude_decays`). Positions near a discontinuity are resolved to
+    // 1e-13 m, so for d ≤ 1e-13 m the projectile is held on the
+    // discontinuity at that resolution, the sliding case; following the
+    // oscillation would take steps of order √(d/a), without limit as d → 0.
+    // The step limit makes a regression fail instead of running for
+    // millions of steps.
+    for boundary in [1e-300, 1e-15, 1e-14, 1e-13] {
+        let wind = Step {
+            at: boundary,
+            behind: 5.0,
+            ahead: -5.0,
+        };
+        let shot = vertical_shot().with_wind(wind).with_max_steps(10_000);
+        match within_time_limit(move || shot.trajectory(&ranges())) {
+            Err(Error::WindBoundarySliding {
+                horizontal_range_m, ..
+            }) => assert_eq!(horizontal_range_m, boundary),
+            other => panic!("boundary {boundary} m: expected WindBoundarySliding, got {other:?}"),
+        }
+    }
+}
+
+/// A wind with one discontinuity, at x = 0: a downrange component growing
+/// with height as `behind` · y for x < 0 and `ahead` · y for x ≥ 0
+/// (s⁻¹), up to a height of 5 cm and constant above.
+#[derive(Debug, Clone, Copy)]
+struct ShearStep {
+    behind: f64,
+    ahead: f64,
+}
+
+impl ShearStep {
+    fn rate(&self, x: Length) -> f64 {
+        if x.meters() < 0.0 {
+            self.behind
+        } else {
+            self.ahead
+        }
+    }
+}
+
+impl WindModel for ShearStep {
+    fn wind_at(&self, x: Length, y: Length) -> Result<Wind, Error> {
+        Ok(downrange(self.rate(x) * y.meters().clamp(0.0, SHEAR_TOP)))
+    }
+    fn wind_rate(
+        &self,
+        x: Length,
+        y: Length,
+        _vx: Velocity,
+        vy: Velocity,
+    ) -> Result<WindRate, Error> {
+        let (y, vy) = (y.meters(), vy.meters_per_second());
+        let in_shear =
+            (y > 0.0 && y < SHEAR_TOP) || (y == 0.0 && vy > 0.0) || (y == SHEAR_TOP && vy < 0.0);
+        Ok(WindRate {
+            downrange: Acceleration::from_meters_per_second_squared(if in_shear {
+                self.rate(x) * vy
+            } else {
+                0.0
+            }),
+            ..WindRate::default()
+        })
+    }
+    fn next_discontinuity(&self, x: Length) -> Option<Length> {
+        (x.meters() < 0.0).then(|| Length::from_meters(0.0))
+    }
+    fn previous_discontinuity(&self, x: Length) -> Option<Length> {
+        (x.meters() > 0.0).then(|| Length::from_meters(0.0))
+    }
+}
+
+#[test]
+fn higher_order_motion_that_agrees_on_both_sides_enters_that_side() {
+    // Headwinds growing with height on both sides of x = 0 (−100 y behind,
+    // −50 y ahead). At the muzzle W_x = 0, so V_x = dV_x/dt = 0 with either
+    // wind, but d²V_x/dt² = Ĉ|u|·(∂W_x/∂y)·V_y < 0 on both sides: x moves
+    // back on either side, so the motion into the interval behind is
+    // consistent with its own wind. There V_x relaxes from 0 toward
+    // W_x ≤ 0 from above (dV_x/dt = −Ĉ|u|(V_x − W_x)) and never becomes
+    // positive, so x stays below 0 and the trajectory is that of the wind
+    // −100 y everywhere.
+    let shot = vertical_shot().with_wind(ShearStep {
+        behind: -100.0,
+        ahead: -50.0,
+    });
+    let table = within_time_limit(move || shot.trajectory(&ranges())).unwrap();
+    let everywhere = vertical_shot()
+        .with_wind(ShearStep {
+            behind: -100.0,
+            ahead: -100.0,
+        })
+        .trajectory(&ranges())
+        .unwrap();
+    assert!(table.iter().all(|p| p.horizontal_range.meters() < 0.0));
+    assert_same_trajectory(&table, &everywhere);
+}
+
+#[test]
+fn higher_order_motion_toward_each_other_is_reported() {
+    // A tailwind growing with height behind x = 0 (+100 y) and a headwind
+    // growing with height ahead (−100 y): V_x = dV_x/dt = 0 on both sides at
+    // the muzzle, and at third order each side moves x toward the other.
+    let shot = vertical_shot().with_wind(ShearStep {
+        behind: 100.0,
+        ahead: -100.0,
+    });
+    match within_time_limit(move || shot.trajectory(&ranges())) {
+        Err(Error::WindBoundarySliding {
+            horizontal_range_m,
+            time_s,
+        }) => {
+            assert_eq!(horizontal_range_m, 0.0);
+            assert_eq!(time_s, 0.0);
+        }
+        other => panic!("expected WindBoundarySliding, got {other:?}"),
+    }
+}
+
+/// A wind model that breaks the discontinuity contract: its "next"
+/// discontinuity after 10 m is 10 m itself.
+#[derive(Debug, Clone, Copy)]
+struct StuckDiscontinuity;
+
+impl WindModel for StuckDiscontinuity {
+    fn wind_at(&self, x: Length, _y: Length) -> Result<Wind, Error> {
+        Ok(downrange(if x.meters() < 10.0 { 0.0 } else { -3.0 }))
+    }
+    fn wind_rate(
+        &self,
+        _x: Length,
+        _y: Length,
+        _vx: Velocity,
+        _vy: Velocity,
+    ) -> Result<WindRate, Error> {
+        Ok(WindRate::default())
+    }
+    fn next_discontinuity(&self, x: Length) -> Option<Length> {
+        (x.meters() <= 10.0).then(|| Length::from_meters(10.0))
+    }
+    fn previous_discontinuity(&self, x: Length) -> Option<Length> {
+        (x.meters() > 10.0).then(|| Length::from_meters(10.0))
+    }
+}
+
+#[test]
+fn a_discontinuity_not_beyond_its_argument_is_an_error() {
+    // A flat shot reaches x = 10 m, where the model reports 10 m again as
+    // the next discontinuity; the solver would change intervals there
+    // without moving.
+    let bc = BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.25)).unwrap();
+    let shot = Shot::new(
+        Projectile::new(ConstantDrag::new(0.3).unwrap(), bc),
+        uniform_air(),
+        mps(800.0),
+    )
+    .with_wind(StuckDiscontinuity)
+    .with_max_steps(10_000);
+    match within_time_limit(move || shot.trajectory(&[Length::from_meters(100.0)])) {
+        Err(Error::InvalidParameter {
+            parameter, value, ..
+        }) => {
+            assert_eq!(parameter, "next wind discontinuity");
+            assert_eq!(value, 10.0);
+        }
+        other => panic!("expected InvalidParameter, got {other:?}"),
+    }
+}
+
+#[test]
+fn closely_spaced_discontinuities_are_followed() {
+    // Fifty discontinuities at the closest spacing a range-segmented wind
+    // accepts, 1 nm, alternating between 5 m/s tailwind and headwind
+    // (tailwind on [0, 1 nm), headwind on [1, 2 nm), ...). From rest at
+    // x = 0 the projectile oscillates about x = 1 nm with an amplitude
+    // that starts at 1 nm and only decreases (see `amplitude_decays`), so
+    // the exact solution never reaches the next discontinuity at 2 nm:
+    // 0 ≤ x ≤ 2 nm throughout. Reaching it would let the tailwind beyond
+    // carry the projectile away.
+    let spacing = MIN_WIND_DISCONTINUITY_SPACING.meters();
+    let segments: Vec<(Length, Wind)> = (0..=50)
+        .map(|k| {
+            let w = if k % 2 == 0 { 5.0 } else { -5.0 };
+            (Length::from_meters(f64::from(k) * spacing), downrange(w))
+        })
+        .collect();
+    let shot = vertical_shot().with_wind(RangeSegmentedWind::new(&segments).unwrap());
+    let table = within_time_limit(move || shot.trajectory(&ranges())).unwrap();
+    for p in &table {
+        let x = p.horizontal_range.meters();
+        assert!((x - spacing).abs() <= spacing, "x = {x} m");
+    }
+}
+
+#[test]
+fn range_segments_closer_than_the_minimum_spacing_are_refused() {
+    let segments = |second: f64| {
+        RangeSegmentedWind::new(&[
+            (Length::from_meters(0.0), downrange(5.0)),
+            (Length::from_meters(second), downrange(-5.0)),
+        ])
+    };
+    assert_eq!(MIN_WIND_DISCONTINUITY_SPACING.meters(), 1e-9);
+    assert!(segments(1e-9).is_ok());
+    for second in [1e-300, 1e-15, 0.999e-9] {
+        match segments(second) {
+            Err(Error::InvalidParameter {
+                parameter, value, ..
+            }) => {
+                assert_eq!(parameter, "wind segment start");
+                assert_eq!(value, second);
+            }
+            other => panic!("expected InvalidParameter, got {other:?}"),
+        }
     }
 }

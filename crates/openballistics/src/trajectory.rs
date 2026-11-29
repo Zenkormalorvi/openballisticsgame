@@ -195,7 +195,13 @@
 //! both sides: if each side pushes the projectile into the other, it would
 //! slide along the discontinuity, a motion the piecewise wind does not
 //! define, and [`Error::WindBoundarySliding`] is returned; if each pushes it
-//! away, it stays in the interval it is in.
+//! away, it stays in the interval it is in. Positions near a discontinuity
+//! are resolved to about 1e-13 m (the tolerance to which requested ranges
+//! are located): a discontinuity is landed on to within 1e-13 of the
+//! distance still to go, and a projectile that the winds on both sides
+//! would hold on a discontinuity with excursions no larger than 1e-13 m is
+//! reported with the same error. Discontinuities should be at least
+//! [`MIN_WIND_DISCONTINUITY_SPACING`] (1e-9 m) apart.
 //!
 //! # Numerical method
 //!
@@ -237,7 +243,10 @@ pub use muzzle_velocity::MuzzleVelocity;
 #[cfg(feature = "six-dof")]
 pub use six_dof::SixDofLaunch;
 pub(crate) use variation::Variation;
-pub use wind::{HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate};
+pub use wind::{
+    HeightProfileWind, MIN_WIND_DISCONTINUITY_SPACING, RangeSegmentedWind, Wind, WindModel,
+    WindRate,
+};
 
 /// A ballistic coefficient, optionally varying with speed.
 ///
@@ -1702,8 +1711,15 @@ struct Solver<'s, D, A, W> {
 /// Which event ended a step early.
 enum Event {
     Range(f64),
-    Band { next_band: usize },
-    Wind(f64),
+    Band {
+        next_band: usize,
+    },
+    /// A wind discontinuity, with the resolution of events in the step
+    /// that reached it (m).
+    Wind {
+        boundary: f64,
+        resolution: f64,
+    },
 }
 
 impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
@@ -2205,18 +2221,71 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         s.z += delta * self.frame.along[2];
     }
 
-    fn previous_wind_discontinuity(&self, before: f64) -> f64 {
-        self.shot
+    /// The wind model's previous discontinuity, which must be strictly
+    /// less than `before` (see [`WindModel::previous_discontinuity`]); a
+    /// model that breaks this would leave the solver changing intervals
+    /// without moving.
+    fn previous_wind_discontinuity(&self, before: f64) -> Result<f64, Error> {
+        let previous = self
+            .shot
             .wind
             .previous_discontinuity(Length::from_meters(before))
-            .map_or(f64::NEG_INFINITY, Length::meters)
+            .map_or(f64::NEG_INFINITY, Length::meters);
+        if previous < before {
+            Ok(previous)
+        } else {
+            Err(Error::InvalidParameter {
+                parameter: "previous wind discontinuity",
+                value: previous,
+                expected: "a horizontal range strictly less than the one it is asked for (m)",
+            })
+        }
     }
 
-    fn next_wind_discontinuity(&self, after: f64) -> f64 {
-        self.shot
+    /// The wind model's next discontinuity, which must be strictly greater
+    /// than `after` (see [`WindModel::next_discontinuity`]).
+    fn next_wind_discontinuity(&self, after: f64) -> Result<f64, Error> {
+        let next = self
+            .shot
             .wind
             .next_discontinuity(Length::from_meters(after))
-            .map_or(f64::INFINITY, Length::meters)
+            .map_or(f64::INFINITY, Length::meters);
+        if next > after {
+            Ok(next)
+        } else {
+            Err(Error::InvalidParameter {
+                parameter: "next wind discontinuity",
+                value: next,
+                expected: "a horizontal range strictly greater than the one it is asked for (m)",
+            })
+        }
+    }
+
+    /// The wind interval [`wind_from`, `wind_to`), with the band of the
+    /// airspeed at `s` in its wind (found afresh because the airspeed jumps
+    /// with the wind).
+    fn interval(&self, s: &State, wind_from: f64, wind_to: f64) -> Result<Regime, Error> {
+        let mut regime = Regime {
+            band: 0,
+            wind_from,
+            wind_to,
+        };
+        regime.band = self
+            .shot
+            .projectile
+            .ballistic_coefficient
+            .band_of(self.airspeed(s, &regime)?);
+        Ok(regime)
+    }
+
+    /// The wind interval on the other side of the discontinuity b = x that
+    /// bounds `regime`.
+    fn across(&self, s: &State, regime: &Regime) -> Result<Regime, Error> {
+        if exactly_at(s.x, regime.wind_to) {
+            self.interval(s, s.x, self.next_wind_discontinuity(s.x)?)
+        } else {
+            self.interval(s, self.previous_wind_discontinuity(s.x)?, s.x)
+        }
     }
 
     /// The launch direction: the bore direction, turned by the
@@ -2311,8 +2380,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         // The wind interval [wind_from, wind_to) containing the muzzle.
         let mut regime = Regime {
             band: 0,
-            wind_from: self.previous_wind_discontinuity(f64::from_bits(1)),
-            wind_to: self.next_wind_discontinuity(s.x),
+            wind_from: self.previous_wind_discontinuity(f64::from_bits(1))?,
+            wind_to: self.next_wind_discontinuity(s.x)?,
         };
         regime.band = bc.band_of(self.airspeed(&s, &regime)?);
         let mut h = match self.shot.integrator {
@@ -2320,6 +2389,10 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             Integrator::AdaptiveRungeKutta4(_) => 1e-4,
         };
 
+        // Whether the interval has been switched at the current state by a
+        // step without first-order horizontal motion (see below); at most
+        // one such switch is made per state.
+        let mut switched = false;
         let mut out = Vec::with_capacity(ranges.len());
         let mut targets = ranges.iter().map(|r| r.meters()).peekable();
         // A requested range of zero is the muzzle (the sight lies on the
@@ -2340,7 +2413,9 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             // outside the interval, so the changes at one state move one
             // way and end. Each pass through the loop therefore either
             // changes the interval a bounded number of times, reports a
-            // range, or takes a counted step.
+            // range, or takes a counted step (a step redone in the other
+            // interval below is counted, and is redone at most once per
+            // state).
             let direction = if s.vx == 0.0
                 && (exactly_at(s.x, regime.wind_to) || exactly_at(s.x, regime.wind_from))
             {
@@ -2355,13 +2430,13 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             // air-relative velocity jumps with the wind).
             if s.x >= regime.wind_to && (s.x > regime.wind_to || direction > 0.0) {
                 regime.wind_from = regime.wind_to;
-                regime.wind_to = self.next_wind_discontinuity(regime.wind_to);
+                regime.wind_to = self.next_wind_discontinuity(regime.wind_to)?;
                 regime.band = bc.band_of(self.airspeed(&s, &regime)?);
                 continue;
             }
             if s.x <= regime.wind_from && (s.x < regime.wind_from || direction < 0.0) {
                 regime.wind_to = regime.wind_from;
-                regime.wind_from = self.previous_wind_discontinuity(regime.wind_from);
+                regime.wind_from = self.previous_wind_discontinuity(regime.wind_from)?;
                 regime.band = bc.band_of(self.airspeed(&s, &regime)?);
                 continue;
             }
@@ -2401,6 +2476,13 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 let sign = if s.vx > 0.0 { 1.0 } else { -1.0 };
                 let h_cut = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(-sign * st.vx))?;
                 candidate = self.propagate(&s, h_cut, &regime)?;
+                // Land exactly on V_x = 0 (a change within the event
+                // tolerance), as on a range or a wind discontinuity, so that
+                // the next step's direction comes from dV_x/dt. A residual
+                // V_x of either sign, however small, would otherwise give
+                // the direction, and one of the wrong sign makes the next
+                // step reverse at once, with a cut of vanishing length.
+                candidate.vx = 0.0;
                 h_taken = h_cut;
             }
             // The range along the line of sight must increase over the
@@ -2442,11 +2524,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             // With no first-order horizontal motion (V_x = dV_x/dt = 0) x
             // moves only through higher-order terms, and the step's own
             // displacement gives the direction. If that carries x off the
-            // boundary it starts on, into the other interval, the first-order
-            // dynamics of neither side moved it there: the side it starts
-            // in has none, and the choice of that side means the other has
-            // none either or pushes it back (see `interval_on_boundary`),
-            // so the motion at the boundary is not defined by the model.
+            // boundary it starts on, the step was taken with the wind of
+            // the interval being left, and is redone with the other.
             let crossing = if direction != 0.0 {
                 direction
             } else {
@@ -2456,23 +2535,74 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 && ((crossing > 0.0 && exactly_at(s.x, regime.wind_to))
                     || (crossing < 0.0 && exactly_at(s.x, regime.wind_from)))
             {
-                return Err(Error::WindBoundarySliding {
-                    horizontal_range_m: s.x,
-                    time_s: t,
-                });
+                // Redo the step with the wind across the boundary. If x
+                // moves the same way there (or not at all), the motion into
+                // that interval is consistent with its own wind: continue
+                // in it, once for this state. If it moves back, each side's
+                // wind moves the projectile toward the other.
+                let other = self.across(&s, &regime)?;
+                let moved = self.propagate(&s, h_taken, &other)?;
+                if switched || direction_of_motion(moved.x - s.x, 0.0) * crossing < 0.0 {
+                    return Err(Error::WindBoundarySliding {
+                        horizontal_range_m: s.x,
+                        time_s: t,
+                    });
+                }
+                regime = other;
+                switched = true;
+                continue;
             }
             if crossing > 0.0 && candidate.x >= regime.wind_to {
                 let boundary = regime.wind_to;
-                let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(st.x - boundary))?;
+                let h_star = self.locate_to(
+                    &s,
+                    t,
+                    0.0,
+                    h_taken,
+                    &regime,
+                    Some(wind_landing_tolerance(s.x, candidate.x, boundary)),
+                    |st| Ok(st.x - boundary),
+                )?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
-                    earliest = Some((h_star, Event::Wind(boundary)));
+                    // The resolution of other events in this step (the
+                    // bracket's scale is the larger distance of the step's
+                    // ends from the boundary).
+                    let scale = libm::fmax(
+                        libm::fabs(s.x - boundary),
+                        libm::fabs(candidate.x - boundary),
+                    );
+                    earliest = Some((
+                        h_star,
+                        Event::Wind {
+                            boundary,
+                            resolution: event_tolerance(scale),
+                        },
+                    ));
                 }
             }
             if crossing < 0.0 && candidate.x < regime.wind_from {
                 let boundary = regime.wind_from;
-                let h_star = self.locate(&s, t, 0.0, h_taken, &regime, |st| Ok(boundary - st.x))?;
+                let h_star = self.locate_to(
+                    &s,
+                    t,
+                    0.0,
+                    h_taken,
+                    &regime,
+                    Some(wind_landing_tolerance(s.x, candidate.x, boundary)),
+                    |st| Ok(boundary - st.x),
+                )?;
                 if earliest.as_ref().is_none_or(|(h_r, _)| h_star < *h_r) {
-                    earliest = Some((h_star, Event::Wind(boundary)));
+                    let scale = libm::fmax(
+                        libm::fabs(s.x - boundary),
+                        libm::fabs(candidate.x - boundary),
+                    );
+                    earliest = Some((
+                        h_star,
+                        Event::Wind {
+                            boundary,
+                            resolution: event_tolerance(scale),
+                        },
+                    ));
                 }
             }
 
@@ -2483,6 +2613,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     });
                 }
                 s = candidate;
+                switched = false;
                 #[cfg(feature = "six-dof")]
                 self.track(&s);
                 t += h_taken;
@@ -2490,6 +2621,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                 continue;
             };
             s = self.propagate(&s, h_star, &regime)?;
+            switched = false;
             #[cfg(feature = "six-dof")]
             self.track(&s);
             t += h_star;
@@ -2517,10 +2649,14 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
                     }
                     regime.band = next_band;
                 }
-                Event::Wind(boundary) => {
+                Event::Wind {
+                    boundary,
+                    resolution,
+                } => {
                     // Land exactly on the boundary; the interval is changed
                     // at the top of the loop, in the direction of motion.
                     s.x = boundary;
+                    self.check_not_held(&s, t, &regime, resolution)?;
                 }
             }
             h = h_next;
@@ -2575,27 +2711,12 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         regime: &Regime,
     ) -> Result<(Regime, f64), Error> {
         let b = s.x;
-        // The neighbouring interval, with the band of the airspeed in its
-        // wind (the band is found afresh because the airspeed jumps with
-        // the wind).
-        let neighbour = |wind_from: f64, wind_to: f64| -> Result<Regime, Error> {
-            let mut side = Regime {
-                band: 0,
-                wind_from,
-                wind_to,
-            };
-            side.band = self
-                .shot
-                .projectile
-                .ballistic_coefficient
-                .band_of(self.airspeed(s, &side)?);
-            Ok(side)
-        };
         let current_is_behind = exactly_at(b, regime.wind_to);
+        let other = self.across(s, regime)?;
         let (behind, ahead) = if current_is_behind {
-            (*regime, neighbour(b, self.next_wind_discontinuity(b))?)
+            (*regime, other)
         } else {
-            (neighbour(self.previous_wind_discontinuity(b), b)?, *regime)
+            (other, *regime)
         };
         let d_behind = self.horizontal_direction(s, &behind)?;
         let d_ahead = self.horizontal_direction(s, &ahead)?;
@@ -2618,6 +2739,56 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         } else {
             (behind, d_behind)
         })
+    }
+
+    /// After landing on the wind discontinuity b = x that bounds `regime`
+    /// (the interval being left), returns [`Error::WindBoundarySliding`]
+    /// if the projectile is held on b at the resolution of events,
+    /// `resolution` ([`event_tolerance`]: 1e-13 m, or 1e-13 of the step's
+    /// distance from b beyond 1 m, as for requested ranges): the wind of
+    /// the interval entered turns it back within that distance and the wind
+    /// of the interval left pushes it toward b again.
+    ///
+    /// Derivation: entering with horizontal speed v against a deceleration
+    /// of magnitude a (the entered side's dV_x/dt at b), the projectile
+    /// stops after d = v²/(2a) and returns to b after 2v/a = 2√(2d/a). If
+    /// the other side pushes it back across, it oscillates about b, and
+    /// following that takes steps of order √(d/a), whose number per unit
+    /// time grows without limit as d → 0 while the excursions vanish: the
+    /// limit is the sliding motion of the zero-speed case (see
+    /// `interval_on_boundary`), which the piecewise wind does not define.
+    /// Excursions no larger than the resolution are treated as that limit;
+    /// larger ones are integrated.
+    fn check_not_held(
+        &self,
+        s: &State,
+        t: f64,
+        regime: &Regime,
+        resolution: f64,
+    ) -> Result<(), Error> {
+        // +1 if the interval entered lies ahead of b, −1 if behind. The
+        // signs are compared as products of ±1 and 0.
+        let into = if exactly_at(s.x, regime.wind_to) {
+            1.0
+        } else {
+            -1.0
+        };
+        if direction_of_motion(s.vx, 0.0) * into <= 0.0 {
+            return Ok(());
+        }
+        let entered = self.across(s, regime)?;
+        let a_in = self.derivative(s, &entered)?.vx;
+        let a_out = self.derivative(s, regime)?.vx;
+        let held = direction_of_motion(a_in, 0.0) * into < 0.0
+            && direction_of_motion(a_out, 0.0) * into > 0.0
+            && s.vx * s.vx <= 2.0 * libm::fabs(a_in) * resolution;
+        if held {
+            return Err(Error::WindBoundarySliding {
+                horizontal_range_m: s.x,
+                time_s: t,
+            });
+        }
+        Ok(())
     }
 
     /// The rate that must stay positive while output ranges remain: the
@@ -2841,6 +3012,10 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
     /// state, so their stages lie close to points already evaluated; a model
     /// evaluated outside its valid range here is nevertheless reported as an
     /// error rather than retried.
+    ///
+    /// The iteration stops when |g| is within [`event_tolerance`] of zero
+    /// for the bracket's scale, or when the bracket has shrunk to a few
+    /// rounding units of the step length.
     fn locate(
         &self,
         s: &State,
@@ -2848,6 +3023,23 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         a0: f64,
         b0: f64,
         regime: &Regime,
+        g: impl Fn(&State) -> Result<f64, Error>,
+    ) -> Result<f64, Error> {
+        self.locate_to(s, t, a0, b0, regime, None, g)
+    }
+
+    /// As [`Self::locate`], but stopping when |g| ≤ `tolerance` if one is
+    /// given (instead of [`event_tolerance`] of the bracket's scale, the
+    /// larger |g| at its ends).
+    #[allow(clippy::too_many_arguments)]
+    fn locate_to(
+        &self,
+        s: &State,
+        t: f64,
+        a0: f64,
+        b0: f64,
+        regime: &Regime,
+        tolerance: Option<f64>,
         g: impl Fn(&State) -> Result<f64, Error>,
     ) -> Result<f64, Error> {
         let eval = |h: f64| -> Result<f64, Error> {
@@ -2867,7 +3059,8 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             }
             return Err(Error::EventNotConverged { time_s: t });
         }
-        let scale = libm::fmax(libm::fabs(ga), libm::fabs(gb));
+        let tolerance = tolerance
+            .unwrap_or_else(|| event_tolerance(libm::fmax(libm::fabs(ga), libm::fabs(gb))));
         let mut side = 0_i8;
         for _ in 0..200 {
             let c = ((a * gb - b * ga) / (gb - ga)).clamp(a, b);
@@ -2875,7 +3068,7 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
             if !gc.is_finite() {
                 return Err(Error::EventNotConverged { time_s: t });
             }
-            if libm::fabs(gc) <= 1e-13 * libm::fmax(scale, 1.0)
+            if libm::fabs(gc) <= tolerance
                 || libm::fabs(b - a) <= 4.0 * f64::EPSILON * libm::fmax(b0, 1e-300)
             {
                 return Ok(c);
@@ -2898,6 +3091,38 @@ impl<'s, D: DragModel, A: Atmosphere, W: WindModel> Solver<'s, D, A, W> {
         }
         Err(Error::EventNotConverged { time_s: t })
     }
+}
+
+/// The tolerance on |g| to which `locate` finds an event, for a bracket
+/// whose larger |g| is `scale`: 1e-13 in the unit of g (m for ranges and
+/// wind discontinuities), or 1e-13 of the bracket's scale when that exceeds
+/// one unit. It is far below any physically meaningful length or speed and
+/// a few hundred ulps of x at 1 km.
+fn event_tolerance(scale: f64) -> f64 {
+    1e-13 * libm::fmax(scale, 1.0)
+}
+
+/// The tolerance on |x − b| to which a wind discontinuity b is landed on
+/// by a step from horizontal range `start` whose end is `end`: 1e-13 of
+/// the distance |start − b| still to go, but at least four rounding units
+/// of b and at least 1e-26 m (1e-13 of the 1e-13 m resolution below which
+/// an oscillation about b is not followed, see `check_not_held`), and
+/// never more than [`event_tolerance`] of the step (the tolerance of other
+/// events). Landing moves x onto b; with a tolerance
+/// relative to the distance to go, a projectile oscillating about b with
+/// excursions far smaller than 1e-13 m (or crossing discontinuities that
+/// close together) is moved by a negligible fraction of each excursion.
+/// With the absolute 1e-13 m of other events, or a tolerance relative to
+/// a long step's overshoot, each landing could move x by a sizable part
+/// of an excursion, and over thousands of crossings that can carry the
+/// projectile across a discontinuity it does not reach.
+fn wind_landing_tolerance(start: f64, end: f64, boundary: f64) -> f64 {
+    let relative = libm::fmax(
+        libm::fmax(1e-13 * libm::fabs(start - boundary), 1e-26),
+        4.0 * f64::EPSILON * libm::fabs(boundary),
+    );
+    let scale = libm::fmax(libm::fabs(start - boundary), libm::fabs(end - boundary));
+    libm::fmin(relative, event_tolerance(scale))
 }
 
 /// Whether `x` is exactly the wind discontinuity `boundary`. Exact

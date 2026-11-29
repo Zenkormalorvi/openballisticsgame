@@ -241,8 +241,10 @@ describe("trajectory and convergence", () => {
   });
 
   it("maps a projectile sliding along a wind discontinuity", () => {
-    // The bound wind models put no discontinuity at the muzzle, where this
-    // error can arise, so the mapping is checked on the thrown object.
+    // Practically unreachable through the bound wind models: it needs the
+    // projectile to reach a range-segment start (at least 1e-9 m from the
+    // muzzle) at a horizontal speed that the wind beyond stops within about
+    // 1e-13 m, so the mapping is checked on the thrown object.
     const thrown = fromThrown({
       name: "OpenBallisticsError",
       kind: "WindBoundarySliding",

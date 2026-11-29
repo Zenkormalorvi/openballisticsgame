@@ -325,7 +325,8 @@ export type UniformWind =
  * A wind model: a {@link UniformWind}, or
  *
  * - `rangeSegmented`: `[start (m), wind]` segments of horizontal range from
- *   the muzzle, the first starting at 0; each applies up to the next.
+ *   the muzzle, the first starting at 0, the others each at least 1e-9 m
+ *   beyond the previous; each applies up to the next.
  * - `heightProfile`: `[height above the muzzle (m), wind]` points (at least
  *   two, strictly increasing), linear in height between them. A height
  *   outside the profile is an {@link OutOfRangeError}.

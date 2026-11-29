@@ -37,9 +37,10 @@
  *   sight before the last requested range.
  * - `BandBoundaryReversal`: ballistic-coefficient bands trap the airspeed
  *   on a band bound.
- * - `WindBoundarySliding`: the projectile has no horizontal speed on a
- *   wind discontinuity (at `horizontalRange`, m) and the wind on each side
- *   pushes it toward the other, so it would slide along the discontinuity.
+ * - `WindBoundarySliding`: the projectile is held on a wind discontinuity
+ *   (at `horizontalRange`, m): it has no horizontal speed there, or one the
+ *   wind beyond stops within about 1e-13 m, and the wind on each side moves
+ *   it back toward the other, so it would slide along the discontinuity.
  * - `NonFiniteState`: the projectile state became NaN or infinite.
  * - `StepSizeTooSmall`, `TooManySteps`, `EventNotConverged`: the
  *   integration could not complete.

@@ -162,9 +162,11 @@ fn core_errors_keep_their_kind_and_fields() {
 
 #[test]
 fn wind_boundary_sliding_keeps_its_fields() {
-    // Not reachable through the bound wind models (their first segment
-    // starts at the muzzle, so no discontinuity lies there), but mapped
-    // like every core error.
+    // Practically unreachable through the bound wind models: it needs the
+    // projectile to reach a discontinuity (a range-segment start, at least
+    // 1e-9 m from the muzzle) at a horizontal speed that the wind beyond
+    // stops within about 1e-13 m, so the mapping is checked on a
+    // constructed error.
     let error = BindingError::Core(openballistics::Error::WindBoundarySliding {
         horizontal_range_m: 12.5,
         time_s: 0.25,

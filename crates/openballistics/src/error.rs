@@ -239,17 +239,19 @@ pub enum Error {
         /// Upper end of the unverified open interval of Mach numbers.
         max: f64,
     },
-    /// The projectile is on a wind discontinuity (see
-    /// [`crate::trajectory::WindModel`]) with no horizontal speed, and the
-    /// wind on each side pushes it toward the other (or one side exerts no
-    /// horizontal force there and the other pushes it back): it would be
-    /// held on the discontinuity, a motion that a wind changing abruptly
-    /// with horizontal range does not define. This library does not
-    /// integrate such sliding motion; make the wind change continuously
-    /// over a short distance instead. It needs the horizontal velocity to
-    /// be exactly zero on the discontinuity, which in practice happens only
-    /// for a bore exactly vertical in horizontal range with a discontinuity
-    /// at the muzzle.
+    /// The projectile is held on a wind discontinuity (see
+    /// [`crate::trajectory::WindModel`]): it is there with no horizontal
+    /// speed, or with one that the wind beyond stops within the resolution
+    /// of about 1e-13 m, and the wind on each side moves it back toward the
+    /// other (to first order in time, or, where both sides exert no
+    /// horizontal force, through the higher-order motion of a step). It
+    /// would slide along the discontinuity, a motion that a wind changing
+    /// abruptly with horizontal range does not define. This library does
+    /// not integrate such sliding motion; make the wind change continuously
+    /// over a short distance instead. In practice this needs a bore exactly
+    /// vertical in horizontal range with a discontinuity at or within about
+    /// 1e-13 m of the muzzle, or a turning point of the horizontal motion
+    /// that close to a discontinuity.
     WindBoundarySliding {
         /// Horizontal range of the discontinuity, in metres.
         horizontal_range_m: f64,
@@ -394,7 +396,7 @@ impl fmt::Display for Error {
                 time_s,
             } => write!(
                 f,
-                "at t = {time_s} s the projectile has no horizontal speed on the wind discontinuity at horizontal range {horizontal_range_m} m, and the wind on each side pushes it toward the other, so it would slide along the discontinuity; such motion is not supported; make the wind change continuously there"
+                "at t = {time_s} s the projectile is held on the wind discontinuity at horizontal range {horizontal_range_m} m: it has no horizontal speed there (or one that the wind beyond stops within about 1e-13 m), and the wind on each side moves it back toward the other, so it would slide along the discontinuity; such motion is not supported; make the wind change continuously there"
             ),
         }
     }

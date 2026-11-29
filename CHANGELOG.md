@@ -13,7 +13,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TrajectoryError` with `horizontalRange` and `time`): returned when the
   projectile has exactly zero horizontal speed on a wind discontinuity and
   the wind on each side pushes it toward the other, so that it would slide
-  along the discontinuity, a motion a piecewise wind does not define.
+  along the discontinuity, a motion a piecewise wind does not define. It is
+  also returned when the projectile reaches a discontinuity at a horizontal
+  speed that the wind beyond stops within about 1e-13 m while the wind
+  behind pushes it back, instead of following that oscillation with ever
+  shorter steps.
+- `trajectory::MIN_WIND_DISCONTINUITY_SPACING` (1e-9 m), the closest
+  spacing of wind discontinuities the solver resolves reliably.
+
+### Changed
+
+- `RangeSegmentedWind::new` (and the JavaScript `rangeSegmented` wind)
+  refuses segment starts less than 1e-9 m apart with `InvalidParameter`.
+- A wind model whose `next_discontinuity` is not strictly greater than its
+  argument (or `previous_discontinuity` not strictly less) now makes the
+  trajectory return `InvalidParameter` instead of looping without end.
 
 ### Fixed
 
@@ -29,6 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the speed at the end underflows to zero, which could leave a projectile
   oscillating about a wind boundary in the wrong interval or end the
   computation with `TooManySteps`. Ordinary trajectories are unchanged.
+- A projectile oscillating about a wind discontinuity: the point where its
+  horizontal speed reverses is now set to exactly zero speed, and a
+  discontinuity is landed on to within 1e-13 of the distance still to go
+  rather than 1e-13 m, so oscillations with sub-nanometre excursions are no
+  longer pumped up by landing errors until they cross a neighbouring
+  discontinuity. Other results change, if at all, by amounts of the order
+  of the event tolerance (1e-13 m, 1e-13 m/s); range-segmented trajectories
+  that do not turn back are unchanged.
 
 ## [0.5.0] - 2026-11-29
 
