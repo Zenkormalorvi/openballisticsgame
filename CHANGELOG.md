@@ -48,9 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   discontinuity is landed on to within 1e-13 of the distance still to go
   rather than 1e-13 m, so oscillations with sub-nanometre excursions are no
   longer pumped up by landing errors until they cross a neighbouring
-  discontinuity. Other results change, if at all, by amounts of the order
-  of the event tolerance (1e-13 m, 1e-13 m/s); range-segmented trajectories
-  that do not turn back are unchanged.
+  discontinuity. Other results with wind discontinuities may change by
+  amounts of the order of the integration and event tolerances (about
+  1e-12 relative), because the tighter landing changes the adaptive step
+  sequence.
 
 ## [0.5.0] - 2026-11-29
 

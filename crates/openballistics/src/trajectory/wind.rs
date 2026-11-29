@@ -97,12 +97,16 @@ pub struct WindRate {
 /// current interval, so the value just before a jump is taken from the
 /// interval being left.
 ///
-/// Positions near a discontinuity are resolved to about 1e-13 m: landing
-/// on a requested range moves the state along the line of sight by up to
-/// that much, and a projectile held on a discontinuity by winds that push
-/// it back from both sides with excursions no larger than that is reported
-/// with [`Error::WindBoundarySliding`]. Discontinuities closer together
-/// than a few times that are therefore not resolved, and a projectile that
+/// Positions near a discontinuity are resolved to the event tolerance:
+/// 1e-13 m, or 1e-13 of the step length when a step covers more than
+/// 1 m. Landing on a requested range moves the state along the line of
+/// sight by up to that much (so the horizontal range of a projectile
+/// resting exactly on a discontinuity, as in a shot vertical in horizontal
+/// range with one at the muzzle, can be nudged across it), and a
+/// projectile held on a discontinuity by winds that push it back from both
+/// sides with excursions no larger than that is reported with
+/// [`Error::WindBoundarySliding`]. Discontinuities closer together than a
+/// few times that are therefore not resolved, and a projectile that
 /// oscillates between such closely spaced discontinuities can be carried
 /// across one it would not reach. Keep discontinuities at least
 /// [`MIN_WIND_DISCONTINUITY_SPACING`] (1e-9 m) apart, as
@@ -201,10 +205,13 @@ fn check_wind(wind: &Wind) -> Result<(), Error> {
 }
 
 /// The smallest spacing of wind discontinuities that the trajectory solver
-/// resolves reliably, 1e-9 m: ten thousand times the resolution of about
-/// 1e-13 m to which positions near a discontinuity are found (see
-/// [`WindModel`]). [`RangeSegmentedWind::new`] refuses closer segment
-/// starts.
+/// resolves reliably, 1e-9 m: ten thousand times the event tolerance of
+/// 1e-13 m (1e-13 of the step length for steps longer than 1 m) to which
+/// positions near a discontinuity are found (see [`WindModel`]).
+/// [`RangeSegmentedWind::new`] refuses closer segment starts, to within
+/// two rounding units of the later start: beyond about 2e6 m those units
+/// approach 1e-9 m, so the spacing can no longer be represented or checked
+/// to that precision there.
 pub const MIN_WIND_DISCONTINUITY_SPACING: Length = Length::from_meters(1e-9);
 
 /// A wind that is constant over successive intervals of horizontal range
@@ -232,7 +239,8 @@ impl RangeSegmentedWind {
     /// Wind segments as `(start, wind)` pairs. The first start must be zero
     /// and the starts must be finite and increasing by at least
     /// [`MIN_WIND_DISCONTINUITY_SPACING`] (see [`WindModel`] for why), to
-    /// within four rounding units of the later start.
+    /// within two rounding units of the later start (see
+    /// [`MIN_WIND_DISCONTINUITY_SPACING`] for ranges beyond about 2e6 m).
     ///
     /// # Errors
     ///
@@ -259,8 +267,11 @@ impl RangeSegmentedWind {
         for pair in segments.windows(2) {
             if let [(a, _), (b, _)] = pair {
                 // Allowing for the rounding of the starts themselves
-                // (k · 1e-9 m is not exactly representable).
-                let rounding = Length::from_meters(4.0 * f64::EPSILON * b.meters().abs());
+                // (k · 1e-9 m is not exactly representable): the
+                // difference of two rounded starts is off by at most half
+                // a unit of each, no more than one unit of b, and
+                // 2 ε |b| is one to two units.
+                let rounding = Length::from_meters(2.0 * f64::EPSILON * b.meters().abs());
                 if *b - *a < MIN_WIND_DISCONTINUITY_SPACING - rounding {
                     return Err(Error::InvalidParameter {
                         parameter: "wind segment start",

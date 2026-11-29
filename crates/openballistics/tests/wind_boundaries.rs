@@ -357,7 +357,10 @@ fn a_converging_boundary_within_the_landing_tolerance_is_reported() {
     // oscillation would take steps of order √(d/a), without limit as d → 0.
     // The step limit makes a regression fail instead of running for
     // millions of steps.
-    for boundary in [1e-300, 1e-15, 1e-14, 1e-13] {
+    // 0.9e-13 m rather than 1e-13 m: at exactly the resolution the result
+    // would hinge on the two sides' decelerations differing in the seventh
+    // digit.
+    for boundary in [1e-300, 1e-15, 1e-14, 0.9e-13] {
         let wind = Step {
             at: boundary,
             behind: 5.0,
@@ -566,4 +569,28 @@ fn range_segments_closer_than_the_minimum_spacing_are_refused() {
             other => panic!("expected InvalidParameter, got {other:?}"),
         }
     }
+}
+
+#[test]
+fn the_minimum_spacing_is_checked_far_from_the_muzzle() {
+    // At 1e6 m a rounding unit of the range is 1.16e-10 m: one unit apart
+    // is refused, a nominal 1e-9 m (rounded to a multiple of the unit) is
+    // accepted.
+    let segments = |second: f64| {
+        RangeSegmentedWind::new(&[
+            (Length::from_meters(0.0), downrange(0.0)),
+            (Length::from_meters(1e6), downrange(5.0)),
+            (Length::from_meters(second), downrange(-5.0)),
+        ])
+    };
+    let one_unit = f64::from_bits(1e6_f64.to_bits() + 1);
+    assert!((one_unit - 1e6 - 1.164_153_218_269_348e-10).abs() < 1e-24);
+    assert!(matches!(
+        segments(one_unit),
+        Err(Error::InvalidParameter {
+            parameter: "wind segment start",
+            ..
+        })
+    ));
+    assert!(segments(1e6 + 1e-9).is_ok());
 }

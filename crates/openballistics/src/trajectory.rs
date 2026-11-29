@@ -196,10 +196,11 @@
 //! slide along the discontinuity, a motion the piecewise wind does not
 //! define, and [`Error::WindBoundarySliding`] is returned; if each pushes it
 //! away, it stays in the interval it is in. Positions near a discontinuity
-//! are resolved to about 1e-13 m (the tolerance to which requested ranges
-//! are located): a discontinuity is landed on to within 1e-13 of the
+//! are resolved to the event tolerance to which requested ranges are
+//! located (1e-13 m, or 1e-13 of the step length when a step covers more
+//! than 1 m): a discontinuity is landed on to within 1e-13 of the
 //! distance still to go, and a projectile that the winds on both sides
-//! would hold on a discontinuity with excursions no larger than 1e-13 m is
+//! would hold on a discontinuity with excursions no larger than that is
 //! reported with the same error. Discontinuities should be at least
 //! [`MIN_WIND_DISCONTINUITY_SPACING`] (1e-9 m) apart.
 //!
