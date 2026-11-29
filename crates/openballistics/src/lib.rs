@@ -13,11 +13,18 @@
 
 extern crate alloc;
 
+pub mod atmosphere;
 pub mod drag;
 mod error;
+pub mod trajectory;
 pub mod units;
 
 pub use error::Error;
+
+/// Compiles and runs the Rust code in the README as documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+pub struct ReadmeDoctests;
 
 /// The version of this library, as declared in its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -25,6 +25,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: sh scripts/check-license-headers.sh
+      - run: cargo run --example pistol_trajectory
 
   msrv:
     runs-on: ubuntu-latest

@@ -42,7 +42,11 @@ pub trait DragModel {
 /// projectiles whose tabulated drag is constant over the speeds of
 /// interest. It is valid for all non-negative Mach numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "ConstantDragData", into = "ConstantDragData")
+)]
 pub struct ConstantDrag {
     drag_coefficient: f64,
 }
@@ -63,6 +67,30 @@ impl ConstantDrag {
                 value: drag_coefficient,
                 expected: "a finite, non-negative number",
             })
+        }
+    }
+}
+
+/// Serialized form of a [`ConstantDrag`]; validated on deserialization.
+#[cfg(feature = "serde")]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct ConstantDragData {
+    drag_coefficient: f64,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<ConstantDragData> for ConstantDrag {
+    type Error = Error;
+    fn try_from(data: ConstantDragData) -> Result<Self, Error> {
+        Self::new(data.drag_coefficient)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl From<ConstantDrag> for ConstantDragData {
+    fn from(value: ConstantDrag) -> Self {
+        Self {
+            drag_coefficient: value.drag_coefficient,
         }
     }
 }

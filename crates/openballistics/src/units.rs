@@ -594,6 +594,32 @@ fn kilograms_per_square_meter_per_pound_per_square_inch() -> f64 {
     KILOGRAMS_PER_POUND / (METERS_PER_INCH * METERS_PER_INCH)
 }
 
+quantity!(
+    /// An energy. Stored in joules.
+    Energy,
+    from_joules,
+    joules,
+    "joules"
+);
+
+impl Energy {
+    /// Creates an energy from foot-pounds (foot pound-force; exact:
+    /// 0.3048 m × 0.453 592 37 kg × 9.806 65 m/s²).
+    #[must_use]
+    pub fn from_foot_pounds(value: f64) -> Self {
+        Self(value * joules_per_foot_pound())
+    }
+    /// Returns the energy in foot-pounds (foot pound-force).
+    #[must_use]
+    pub fn foot_pounds(self) -> f64 {
+        self.0 / joules_per_foot_pound()
+    }
+}
+
+fn joules_per_foot_pound() -> f64 {
+    METERS_PER_FOOT * KILOGRAMS_PER_POUND * STANDARD_GRAVITY_M_PER_S2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,6 +708,12 @@ mod tests {
                 expected
             ) < 1e-15
         );
+    }
+
+    #[test]
+    fn energy_definition() {
+        // SP 811 (App. B.8): foot pound-force = 1.355 818 E+00 J (rounded).
+        assert!(rel(Energy::from_foot_pounds(1.0).joules(), 1.355818) < 1e-6);
     }
 
     #[test]
