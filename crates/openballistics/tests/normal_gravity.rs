@@ -625,8 +625,15 @@ fn every_model_sees_the_same_true_height_atmosphere() {
     // is checked against a first-order solution in
     // `atmosphere_is_evaluated_at_the_true_height`. The six-degree-of-
     // freedom model is not compared: there the density also changes the
-    // yawing motion and with it the lift on the path, an effect of the
-    // model that has no bound derived here.
+    // yawing motion (the epicyclic swerve, and near Mach 1 the growth of
+    // yaw where this bullet's pitch damping coefficient is positive) and
+    // with it the lift and yaw drag on the path, an effect of the model
+    // that has no bound derived here. Measured with tolerances from 1e-12
+    // to 1e-14 (converged to six digits), its speed effect is within 4e-5
+    // of the point-mass value at 300 yd and 8e-4 at 600 yd but 12 % at
+    // 1000 yd (Mach about 0.92), and its height effect differs by 10 % at
+    // 600 yd (4e-8 m). Gravity acts at the centre of mass only, so the
+    // gravity-gradient comparison below does include that model.
     let yards = [300.0, 600.0];
     let point_mass = true_height_effect(Model::PointMass, &yards);
     let modified = true_height_effect(
