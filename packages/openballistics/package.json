@@ -1,6 +1,6 @@
 {
   "name": "openballistics",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Exterior ballistics solver for small arms, compiled to WebAssembly",
   "license": "MPL-2.0",
   "repository": {
