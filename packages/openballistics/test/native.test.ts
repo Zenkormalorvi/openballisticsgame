@@ -506,10 +506,21 @@ const scenarios: Record<string, () => unknown> = {
   analyticDragCoefficients: () => {
     const mach = [0.0, 0.5, 0.8, 1.0, 1.0981, 1.1, 1.5, 2.4, 3.2];
     return {
+      g1: [0.03, ...mach.slice(1), 4.0, 5.3].map((m) => dragCoefficient({ kind: "g1" }, m)),
       ingalls: mach.map((m) => dragCoefficient({ kind: "ingalls" }, m)),
       smallSphere: [...mach.slice(1), 4.0].map((m) => dragCoefficient({ kind: "smallSphere" }, m)),
     };
   },
+  g1Trajectory: () =>
+    trajectory(
+      {
+        projectile: { drag: { kind: "g1" }, ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.45) } },
+        atmosphere: { kind: "standard" },
+        muzzleVelocity: units.fromFeetPerSecond(2800),
+        elevation: units.fromMoa(45),
+      },
+      yards(100, 15),
+    ),
   ingallsTrajectory: () =>
     trajectory(
       {

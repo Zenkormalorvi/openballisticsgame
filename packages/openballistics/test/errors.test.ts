@@ -157,6 +157,13 @@ describe("out of range", () => {
     );
     expect(details.min).toBe(1 / 1120.27);
     expect(details.max).toBe(4481.1 / 1120.27);
+    // The G1 table runs from v²/100 = 1 to 32900 (v in m/s), with Mach
+    // number v / (1120.27 ft/s × 0.3048 m/ft).
+    for (const mach of [0, 5.4]) {
+      details = expectKind(thrownBy(() => dragCoefficient({ kind: "g1" }, mach)), OutOfRangeError, "MachOutOfRange");
+      expect(details.min).toBe(10 / (1120.27 * 0.3048));
+      expect(details.max).toBe(Math.sqrt(3_290_000) / (1120.27 * 0.3048));
+    }
   });
 
   it("reports an altitude outside the atmosphere", () => {

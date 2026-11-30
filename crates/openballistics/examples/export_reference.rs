@@ -23,7 +23,7 @@ use openballistics::atmosphere::{
     UniformAtmosphere,
 };
 use openballistics::drag::{
-    ConstantDrag, DragModel, DragTable, IngallsDrag, Interpolation, SmallSphereDrag,
+    ConstantDrag, DragModel, DragTable, G1Drag, IngallsDrag, Interpolation, SmallSphereDrag,
 };
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use openballistics::estimation::{
@@ -783,9 +783,16 @@ fn main() -> Result<(), Error> {
     // The built-in analytic drag functions: drag coefficients on both sides
     // of zone boundaries, and a trajectory with each.
     let mach = [0.0, 0.5, 0.8, 1.0, 1.0981, 1.1, 1.5, 2.4, 3.2];
+    let g1_drag = [0.03]
+        .iter()
+        .chain(&mach[1..])
+        .chain(&[4.0, 5.3])
+        .map(|&m| G1Drag::new().drag_coefficient(m))
+        .collect::<Result<Vec<_>, _>>()?;
     out.insert(
         "analyticDragCoefficients".into(),
         json!({
+            "g1": g1_drag,
             "ingalls": mach
                 .iter()
                 .map(|&m| IngallsDrag::new().drag_coefficient(m))
@@ -797,6 +804,16 @@ fn main() -> Result<(), Error> {
                 .collect::<Result<Vec<_>, _>>()?,
         }),
     );
+    let shot = Shot::new(
+        Projectile::new(
+            G1Drag::new(),
+            BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.45))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(2800.0),
+    )
+    .with_elevation(Angle::from_moa(45.0));
+    out.insert("g1Trajectory".into(), trajectory(&shot, &yards(100.0, 15))?);
     let shot = Shot::new(
         Projectile::new(
             IngallsDrag::new(),
