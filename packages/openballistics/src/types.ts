@@ -32,12 +32,13 @@ export type Interpolation =
  *   2947 printed values of Table Ia, "Log G(v)", of the US Army Ordnance
  *   Department's *Exterior Ballistic Tables Based on Numerical
  *   Integration*, Vol. I, War Department Document No. 1107 (1924), with
- *   log G interpolated linearly in v²/100, the speed of sound 1120.27 ft/s
+ *   log G interpolated by a shape-preserving cubic in ln(v²/100) (continuous
+ *   slope), the speed of sound 1120.27 ft/s
  *   and the standard density 1.2034 kg/m³. Agrees with the G1 column of
  *   McCoy's Table 6.1 within 0.00055 from Mach 0.5 to 4.0. Defined from
- *   Mach 10/341.458… ≈ 0.0293 to ≈ 5.312 (v from 10 to about 1813.8 m/s);
- *   the interpolation error is at most 2.9e-5 relative above Mach 0.29 and
- *   grows to 1.8 % below Mach 0.066.
+ *   Mach 10/341.458… ≈ 0.0293 to ≈ 5.312 (v from 10 to about 1813.8 m/s).
+ *   Above Mach 0.207 it differs from linear interpolation by at most 6.6e-5
+ *   relative, within the rounding of the printed values.
  * - `ingalls`: the Ingalls drag function, the drag of the standard
  *   projectile of the Ingalls ballistic tables (J. M. Ingalls, *Ingalls'
  *   Ballistic Tables*, Artillery Circular M, revised 1917, p. IV), from its

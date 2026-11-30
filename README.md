@@ -252,15 +252,19 @@ public sources print them:
   Vol. I, War Department Document No. 1107 (1924), a public-domain table
   of log₁₀ G against v²/100 (v in m/s). One printed value, at argument
   9000, repeats its neighbour's and is left out as a misprint. log₁₀ G is
-  interpolated linearly in v²/100 and converted to a drag coefficient with
+  interpolated through every printed value by a shape-preserving cubic in
+  ln(v²/100), which keeps the slope continuous (linear interpolation of the
+  rounded values makes the slope jump at every entry, which upsets the
+  adaptive integrator's error control), and converted to a drag coefficient with
   the speed of sound 1120.27 ft/s and the volume's standard density
   1.2034 kg/m³. The function agrees with the G1 column of McCoy's
   Table 6.1 within 0.00055 at all 21 rows from Mach 0.5 to 4.0 and, by
   quadrature, with McCoy's G1 Siacci tables. It is defined from v = 10 m/s
-  to about 1813.8 m/s (Mach 0.0293 to 5.312). The interpolation error is at
-  most 2.9 × 10⁻⁵ relative from Mach 0.29 to 2.79 and 5.8 × 10⁻⁵ above,
-  below the rounding of the printed values, but grows at very low speed, to
-  1.4 × 10⁻⁴ near Mach 0.13 and 1.8 % below Mach 0.066.
+  to about 1813.8 m/s (Mach 0.0293 to 5.312). Above Mach 0.207 the cubic
+  differs from linear interpolation by at most 6.6 × 10⁻⁵ relative, less than
+  the rounding of the printed values (1.15 × 10⁻⁴); at lower speeds, where
+  linear interpolation in v²/100 loses accuracy, the cubic in the logarithm
+  still reproduces the table.
 - `drag::IngallsDrag` (`{ kind: "ingalls" }` in JavaScript): the drag of the
   standard projectile of the Ingalls ballistic tables, from the seven-zone
   Mayevski–Zaboudski retardation law R = A vⁿ of J. M. Ingalls, *Ingalls'

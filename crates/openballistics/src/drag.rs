@@ -496,7 +496,7 @@ pub(crate) fn interpolate(
 /// h00 = 2t³ − 3t² + 1, h10 = t³ − 2t² + t, h01 = −2t³ + 3t², h11 = t³ − t²,
 /// and p = h00·y0 + h10·h·d0 + h01·y1 + h11·h·d1. This reproduces y0, y1 at
 /// the ends and has slopes d0, d1 there.
-fn hermite(t: f64, h: f64, y0: f64, y1: f64, d0: f64, d1: f64) -> f64 {
+pub(super) fn hermite(t: f64, h: f64, y0: f64, y1: f64, d0: f64, d1: f64) -> f64 {
     let t2 = t * t;
     let t3 = t2 * t;
     let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
@@ -608,7 +608,7 @@ pub(crate) fn shape_preserving_slopes(x: &[f64], y: &[f64]) -> Vec<f64> {
 /// Weighted harmonic mean slope at an interior point (see
 /// [`shape_preserving_slopes`]). `h_prev`, `delta_prev` describe the interval
 /// to the left of the point and `h_next`, `delta_next` the one to the right.
-fn interior_slope(h_prev: f64, delta_prev: f64, h_next: f64, delta_next: f64) -> f64 {
+pub(super) fn interior_slope(h_prev: f64, delta_prev: f64, h_next: f64, delta_next: f64) -> f64 {
     if delta_prev * delta_next <= 0.0 {
         return 0.0;
     }
@@ -620,7 +620,7 @@ fn interior_slope(h_prev: f64, delta_prev: f64, h_next: f64, delta_next: f64) ->
 /// Shape-preserving three-point end slope (see [`shape_preserving_slopes`]).
 /// `h_end`, `delta_end` describe the outermost interval; `h_in`, `delta_in`
 /// the next interval inward.
-fn end_slope(h_end: f64, delta_end: f64, h_in: f64, delta_in: f64) -> f64 {
+pub(super) fn end_slope(h_end: f64, delta_end: f64, h_in: f64, delta_in: f64) -> f64 {
     let d = ((2.0 * h_end + h_in) * delta_end - h_end * delta_in) / (h_end + h_in);
     if d * delta_end <= 0.0 {
         0.0

@@ -21,8 +21,10 @@
 use openballistics::Error;
 use openballistics::atmosphere::{ArmyStandardMetro, StandardAtmosphere};
 use openballistics::drag::{DragModel, G1Drag};
-use openballistics::trajectory::{BallisticCoefficient, Integrator, Projectile, Shot};
-use openballistics::units::{Angle, ArealDensity, Length, Time, Velocity};
+use openballistics::trajectory::{
+    AdaptiveTolerances, BallisticCoefficient, Integrator, Projectile, Shot,
+};
+use openballistics::units::{Angle, AngularVelocity, ArealDensity, Length, Time, Velocity};
 
 /// a₀ = 1120.27 ft/s in m/s (exact foot).
 const A0_MPS: f64 = 1120.27 * 0.3048;
@@ -81,22 +83,58 @@ fn spot_values_at_tabulated_arguments() {
     assert!((8.0 * c_u / (std::f64::consts::PI * RHO_0_SI) - 1487.745).abs() < 5e-4);
 }
 
+/// log₁₀ G on [x1, x2] (x = ln A) by the cubic Hermite polynomial through
+/// four printed neighbours (x0..x3, y0..y3), with interior slopes the
+/// weighted harmonic mean of the adjacent secants (Fritsch and Butland's
+/// form, weights 2h_next + h_prev and h_next + 2h_prev), written out here
+/// independently of the library.
+fn hermite_through(x: [f64; 4], y: [f64; 4], at: f64) -> f64 {
+    let h = [x[1] - x[0], x[2] - x[1], x[3] - x[2]];
+    let d = [
+        (y[1] - y[0]) / h[0],
+        (y[2] - y[1]) / h[1],
+        (y[3] - y[2]) / h[2],
+    ];
+    let slope = |hp: f64, dp: f64, hn: f64, dn: f64| {
+        let (w1, w2) = (2.0 * hn + hp, hn + 2.0 * hp);
+        (w1 + w2) / (w1 / dp + w2 / dn)
+    };
+    let (m1, m2) = (slope(h[0], d[0], h[1], d[1]), slope(h[1], d[1], h[2], d[2]));
+    let t = (at - x[1]) / h[1];
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * y[1]
+        + (t3 - 2.0 * t2 + t) * h[1] * m1
+        + (-2.0 * t3 + 3.0 * t2) * y[2]
+        + (t3 - t2) * h[1] * m2
+}
+
 #[test]
-fn linear_in_the_argument_between_entries() {
-    // Midway in v²/100 between 9.5223 (8990) and 9.5242 (9100), across the
-    // omitted misprint at 9000 (p. 7), and between 8.1745 (100) and
-    // 8.1763 (101) (p. 2): log₁₀ G is the mean of the two printed values.
+fn cubic_in_ln_argument_between_entries() {
+    // Between 8990 and 9100, across the omitted misprint at 9000, with
+    // neighbours 8980 (9.5221) and 9200 (9.5259) (p. 7); and between 100
+    // and 101 with neighbours 99 (8.1727) and 102 (8.1780) (p. 2).
     let g1 = G1Drag::new();
-    for (lo, hi, l_lo, l_hi) in [
-        (8990.0, 9100.0, 9.5223, 9.5242),
-        (100.0, 101.0, 8.1745, 8.1763),
+    for (arguments, printed) in [
+        (
+            [8980.0, 8990.0, 9100.0, 9200.0],
+            [9.5221, 9.5223, 9.5242, 9.5259],
+        ),
+        (
+            [99.0, 100.0, 101.0, 102.0],
+            [8.1727, 8.1745, 8.1763, 8.1780],
+        ),
     ] {
+        let x = arguments.map(f64::ln);
+        let y = printed.map(|l: f64| l - 10.0);
         for t in [0.25, 0.5, 0.9] {
-            let argument: f64 = lo + t * (hi - lo);
-            let l = l_lo + t * (l_hi - l_lo);
+            let argument: f64 = arguments[1] + t * (arguments[2] - arguments[1]);
+            let l = 10.0 + hermite_through(x, y, argument.ln());
             let expected = drag_coefficient_from_printed(l, (100.0 * argument).sqrt());
             let actual = g1.drag_coefficient(mach_of_argument(argument)).unwrap();
             assert!(rel(actual, expected) < 1e-12, "argument {argument}");
+            // Within the printed rounding of linear interpolation.
+            let linear = printed[1] + t * (printed[2] - printed[1]);
+            assert!((l - linear).abs() < 5e-5, "argument {argument}");
         }
     }
     // At 9000 the misprinted 9.5207 would give a value 0.4 % lower than
@@ -112,7 +150,7 @@ fn reproduces_mccoy_table_6_1() {
     // printed to three decimals. Tolerance 0.0006: the print's rounding
     // ±0.0005 plus the rounding of the 1924 table (four decimals in
     // log₁₀ G, ±0.5e-4 · ln 10 = ±1.15e-4 relative, ±0.00006 at C_D 0.48;
-    // the linear-interpolation error, ≤ 5.8e-5 relative here, is smaller).
+    // the interpolation error is smaller).
     let table = [
         (0.5, 0.203),
         (0.6, 0.203),
@@ -297,7 +335,7 @@ fn range_errors_at_both_ends() {
 
 #[test]
 fn continuous_across_entries() {
-    // Linear interpolation of log₁₀ G is continuous: approaching a
+    // The interpolation of log₁₀ G is continuous: approaching a
     // tabulated argument from either side gives its printed value. Checked
     // at entries where the step changes (2010, 8990, 9100) and elsewhere.
     let g1 = G1Drag::new();
@@ -315,7 +353,31 @@ fn continuous_across_entries() {
                 .unwrap();
             assert!(rel(near, at) < 1e-9, "argument {argument}, side {side}");
         }
+        // The slope is continuous too: second-order one-sided difference
+        // quotients over 1e-8 relative in Mach agree (a jump in slope, as
+        // linear interpolation of the rounded values has, would show as a
+        // difference of order the slope itself).
+        let m = mach_of_argument(argument);
+        let e = 1e-8 * m;
+        let cd = |x: f64| g1.drag_coefficient(x).unwrap();
+        let left = (3.0 * cd(m) - 4.0 * cd(m - e) + cd(m - 2.0 * e)) / (2.0 * e);
+        let right = (-3.0 * cd(m) + 4.0 * cd(m + e) - cd(m + 2.0 * e)) / (2.0 * e);
+        assert!(
+            (left - right).abs() < 1e-4 * left.abs().max(1e-3),
+            "argument {argument}: slopes {left} and {right}"
+        );
     }
+}
+
+fn adaptive(relative: f64) -> Integrator {
+    let absolute = 10.0 * relative;
+    Integrator::AdaptiveRungeKutta4(
+        AdaptiveTolerances::default()
+            .with_relative(relative)
+            .with_position(Length::from_meters(absolute))
+            .with_velocity(Velocity::from_meters_per_second(absolute))
+            .with_spin(AngularVelocity::from_radians_per_second(absolute)),
+    )
 }
 
 fn fixed(step: f64) -> Integrator {
@@ -328,13 +390,6 @@ fn fixed(step: f64) -> Integrator {
 fn trajectory_converges_through_transonic() {
     // A G1 ballistic coefficient of 0.45 lb/in² at 2800 ft/s slows from
     // Mach 2.5 to below Mach 1 within 1500 yd in the standard atmosphere.
-    //
-    // The reference is fixed-step RK4 at 25 µs, checked against 50 µs. (The
-    // drag has a slope change at every table entry, about every 0.1 to
-    // 1 m/s; there the adaptive integrator's step-doubling estimate is
-    // unreliable, so a tight-tolerance adaptive run is not used as the
-    // reference.) Default-tolerance results must agree with it far below
-    // the effect of a 1 ft/s change in muzzle velocity.
     let ranges: Vec<Length> = (1..=15)
         .map(|k| Length::from_yards(100.0 * f64::from(k)))
         .collect();
@@ -352,37 +407,82 @@ fn trajectory_converges_through_transonic() {
         .trajectory(&ranges)
         .unwrap()
     };
-    let reference = shot(fixed(25e-6), 2800.0);
-    let half_resolution = shot(fixed(50e-6), 2800.0);
+    let reference = shot(adaptive(1e-13), 2800.0);
     let default = shot(Integrator::default(), 2800.0);
-    let faster = shot(fixed(25e-6), 2801.0);
+    let faster = shot(adaptive(1e-13), 2801.0);
     assert!(reference.last().unwrap().velocity.feet_per_second() < 1100.0);
-    for (((d, r), h), f) in default
-        .iter()
-        .zip(&reference)
-        .zip(&half_resolution)
-        .zip(&faster)
-    {
+    // The tight reference agrees with fixed-step RK4 at 50 µs (an
+    // independent integration without error control) far below the
+    // default-tolerance error. Measured: 1.4e-9 m, 6.1e-11 relative.
+    let fixed_step = shot(fixed(50e-6), 2800.0);
+    for (r, x) in reference.iter().zip(&fixed_step) {
+        assert!((r.height.meters() - x.height.meters()).abs() < 1e-8);
+        assert!(
+            rel(
+                r.velocity.meters_per_second(),
+                x.velocity.meters_per_second()
+            ) < 1e-9
+        );
+    }
+    for ((d, r), f) in default.iter().zip(&reference).zip(&faster) {
         let speed = r.velocity.meters_per_second();
-        // The reference itself is converged.
-        assert!((h.height.meters() - r.height.meters()).abs() < 1e-8);
-        assert!(rel(h.velocity.meters_per_second(), speed) < 1e-9);
         let error = (d.height.meters() - r.height.meters()).abs();
         let effect = (f.height.meters() - r.height.meters()).abs();
         let speed_error = (d.velocity.meters_per_second() - speed).abs();
         let speed_effect = (f.velocity.meters_per_second() - speed).abs();
-        // Measured: height error up to 1.1e-6 m, speed up to 2.3e-7
-        // relative, time up to 3.3e-8 relative; effect/error at least 2.2e4
-        // in height and 1.1e3 in speed. The reference's own change from
-        // 50 to 25 µs is at most 6.8e-9 m and 1.6e-10 relative.
-        assert!(error < 3e-6, "height error {error} at {:?}", r.range);
-        assert!(speed_error < 1e-6 * speed, "speed error {speed_error}");
-        assert!(rel(d.time.seconds(), r.time.seconds()) < 1e-7);
+        // Measured: height error up to 1.3e-7 m, speed 9.0e-9 relative,
+        // time 2.9e-9 relative; effect/error at least 1.9e5 in height and
+        // 4.6e4 in speed (with linear interpolation of the table the errors
+        // were 1.1e-6 m and 2.3e-7).
+        assert!(error < 1e-6, "height error {error} at {:?}", r.range);
+        assert!(speed_error < 3e-8 * speed, "speed error {speed_error}");
+        assert!(rel(d.time.seconds(), r.time.seconds()) < 1e-8);
         assert!(error * 100.0 < effect, "error {error}, effect {effect}");
         assert!(
             speed_error * 100.0 < speed_effect,
             "{speed_error} vs {speed_effect}"
         );
+    }
+}
+
+#[test]
+fn trajectory_error_falls_with_tolerance() {
+    // With a continuous slope the adaptive integrator's error falls
+    // steadily as the tolerance is tightened: maximum relative speed error
+    // over 1500 yd against relative tolerance 1e-14.
+    let ranges: Vec<Length> = (1..=15)
+        .map(|k| Length::from_yards(100.0 * f64::from(k)))
+        .collect();
+    let speeds = |integrator: Integrator| -> Vec<f64> {
+        Shot::new(
+            Projectile::new(
+                G1Drag::new(),
+                BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.45)).unwrap(),
+            ),
+            StandardAtmosphere::new(),
+            Velocity::from_feet_per_second(2800.0),
+        )
+        .with_elevation(Angle::from_moa(45.0))
+        .with_integrator(integrator)
+        .trajectory(&ranges)
+        .unwrap()
+        .iter()
+        .map(|p| p.velocity.meters_per_second())
+        .collect()
+    };
+    let reference = speeds(adaptive(1e-14));
+    let mut previous = f64::INFINITY;
+    for tolerance in [1e-10, 1e-11, 1e-12, 1e-13] {
+        let error = speeds(adaptive(tolerance))
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| rel(*a, *b))
+            .fold(0.0, f64::max);
+        // Measured: 9.0e-9, 2.5e-9, 3.4e-10 and 6.6e-11, a factor of 3.6
+        // to 7.4 per decade.
+        assert!(error < 0.4 * previous, "tolerance {tolerance}: {error}");
+        assert!(error < 1e3 * tolerance, "tolerance {tolerance}: {error}");
+        previous = error;
     }
 }
 

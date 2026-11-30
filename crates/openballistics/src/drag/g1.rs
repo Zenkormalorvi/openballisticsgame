@@ -40,8 +40,8 @@ use core::f64::consts::PI;
 use crate::error::Error;
 use crate::units::{Density, KILOGRAMS_PER_POUND, METERS_PER_FOOT, METERS_PER_INCH, Velocity};
 
-use super::DragModel;
 use super::g1_table::{G1_TABLE, G1_TABLE_LEN};
+use super::{DragModel, end_slope, hermite, interior_slope};
 
 /// Speed of sound a₀ that converts Mach number to the velocity of the G1
 /// table, 1120.27 ft/s (U.S. Army Materiel Command, *Engineering Design
@@ -101,10 +101,12 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 /// # Evaluation
 ///
 /// The Mach number gives the velocity v = M · a₀ with a₀ = 1120.27 ft/s
-/// ([`G1Drag::reference_speed_of_sound`]). log₁₀ G is interpolated
-/// linearly in the argument v²/100 between tabulated arguments, the
-/// convention of the table, which is tabulated against v²/100 so that
-/// linear interpolation suffices. Then
+/// ([`G1Drag::reference_speed_of_sound`]) and the argument A = v²/100.
+/// log₁₀ G is interpolated between the printed values, as a function of
+/// ln A, by piecewise cubic Hermite interpolation with shape-preserving
+/// slopes (those of
+/// [`Interpolation::MonotoneCubic`](super::Interpolation::MonotoneCubic),
+/// through every printed value). Then
 ///
 ///   C_D = (8 c_u / (π ρ₀)) · G(v) / v ≈ 1487.745 · G(v) / v,
 ///
@@ -114,28 +116,33 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 /// volume's R = (ρ/ρ₀) G(v) v / C with C in lb/in². The volume does not
 /// state the unit of C: it is inferred from its worked example (C = 4.05
 /// for a 75-mm shell, a value in lb/in²) and confirmed by the agreement
-/// below. The function is continuous.
+/// below. The function and its slope are continuous; it is monotone between
+/// entries, as the table is.
 ///
-/// # Interpolation error
+/// # Interpolation
 ///
-/// Bounded by |Δ²|/8 in log₁₀ G, with Δ² the second difference of the
-/// printed values at the local step (which includes their rounding, so the
-/// bound is conservative), and multiplied by ln 10 for C_D. Measured on the
-/// table:
+/// The table is arranged for linear interpolation in v²/100. Linear
+/// interpolation of the printed values, which are rounded to four decimals,
+/// makes the slope of C_D jump at every entry (every 0.1 to 1 m/s) by about
+/// as much as the slope itself. Those jumps defeat the step-doubling error
+/// estimate of the adaptive integrator: its error then no longer falls
+/// steadily with the tolerance. The cubic has a continuous slope and
+/// removes this. It is taken in ln A rather than A because at low speed,
+/// where the drag is nearly proportional to v², log₁₀ G ≈ ½ log₁₀ A + const,
+/// which is linear in ln A but strongly curved in A.
 ///
-/// | Mach number      | v (m/s)     | C_D, relative |
-/// |------------------|-------------|---------------|
-/// | 0.293 to 2.79    | 100 to 954  | 2.9 × 10⁻⁵    |
-/// | 2.79 to 5.31     | 954 to 1814 | 5.8 × 10⁻⁵    |
-/// | 0.207 to 0.293   | 71 to 100   | 5.8 × 10⁻⁵    |
-/// | 0.131 to 0.207   | 45 to 71    | 1.44 × 10⁻⁴   |
-/// | 0.066 to 0.131   | 22 to 45    | 2.5 × 10⁻³    |
-/// | 0.029 to 0.066   | 10 to 22    | 1.8 × 10⁻²    |
-///
-/// Above Mach 0.13 this is no larger than the rounding of the printed
-/// values (±0.5 × 10⁻⁴ in log₁₀ G, ±1.15 × 10⁻⁴ relative in C_D). Below,
-/// where log₁₀ G curves strongly against v², linear interpolation is
-/// markedly less accurate: up to 1.8 % below Mach 0.066 (22 m/s).
+/// Above Mach 0.207 the cubic differs from linear interpolation in A by at
+/// most 6.6 × 10⁻⁵ relative in C_D, below the rounding of the printed values
+/// (±0.5 × 10⁻⁴ in log₁₀ G, ±1.15 × 10⁻⁴ relative in C_D), so the choice
+/// changes nothing beyond the precision of the source. Below, the
+/// difference is the error of linear interpolation, which grows as
+/// log₁₀ G curves against A: 1.44 × 10⁻⁴ (Mach 0.131 to 0.207),
+/// 2.0 × 10⁻³ (0.066 to 0.131) and 3.0 × 10⁻² (0.029 to 0.066). Rebuilt
+/// from every second entry only, the cubic reproduces the omitted entries
+/// below Mach 0.207 within 2.0 × 10⁻⁴ relative (linear interpolation in A:
+/// 7 × 10⁻²), at twice the table's spacing; with the full table its error
+/// is estimated to be at or below the rounding of the printed values
+/// throughout.
 ///
 /// # Agreement with McCoy
 ///
@@ -165,17 +172,12 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 ///
 /// # Integration
 ///
-/// The slope of the interpolated function changes at every table entry
-/// (every 0.1 to 1 m/s of velocity), and since the printed values are
-/// rounded to four decimals these changes are as large as the slope
-/// itself. The adaptive integrator's step-doubling error estimate is less
-/// reliable at such points than on a smooth curve. In a tested trajectory
-/// (G1 ballistic coefficient 0.45 lb/in², 2800 ft/s, slowing through Mach 1
-/// within 1500 yd) the default tolerances gave errors up to 1.1 × 10⁻⁶ m in
-/// height and 2.3 × 10⁻⁷ relative in speed against a converged fixed-step
-/// reference: at least 1000 times below the effect of a 1 ft/s change in
-/// muzzle velocity, but well above the default relative tolerance, and
-/// tightening the tolerances does not reduce the error steadily.
+/// In a tested trajectory (G1 ballistic coefficient 0.45 lb/in²,
+/// 2800 ft/s, slowing through Mach 1 within 1500 yd) the default
+/// tolerances agree with a tight-tolerance reference within 1.3 × 10⁻⁷ m
+/// in height and 9 × 10⁻⁹ relative in speed (at least 4 × 10⁴ times below
+/// the effect of a 1 ft/s change in muzzle velocity), and
+/// the error falls steadily as the tolerance is tightened.
 ///
 /// # Example
 ///
@@ -226,24 +228,14 @@ impl DragModel for G1Drag {
         // At the ends of the Mach range v²/100 may miss the end arguments
         // by an ulp or two; only that rounding is absorbed here.
         let argument = (v * v / ARGUMENT_SCALE).clamp(FIRST_ARGUMENT, LAST_ARGUMENT);
-        // The interval [A_lo, A_hi] that contains the argument: `upper` is
-        // the first entry above it (the last entry for the last argument).
-        let upper = G1_TABLE
+        // The interval [A_i, A_i+1] that contains the argument: the first
+        // entry above it, less one (the last interval for the last
+        // argument).
+        let i = G1_TABLE
             .partition_point(|&(a, _)| f64::from(a) <= argument)
-            .clamp(1, G1_TABLE_LEN - 1);
-        let (Some(&(a_lo, l_lo)), Some(&(a_hi, l_hi))) =
-            (G1_TABLE.get(upper - 1), G1_TABLE.get(upper))
-        else {
-            return Err(out_of_range);
-        };
-        // Linear interpolation of log₁₀ G in v²/100. The integer
-        // differences are exact, so log₁₀ G at a tabulated argument is the
-        // printed value to the nearest double; the result is accurate to a
-        // few ulps of log₁₀ G (≈ 1e-15 relative in C_D).
-        let fraction = (argument - f64::from(a_lo)) / (f64::from(a_hi) - f64::from(a_lo));
-        let log_lo = (i64::from(l_lo) - VALUE_OFFSET) as f64 / VALUE_SCALE;
-        let rise = (i64::from(l_hi) - i64::from(l_lo)) as f64 / VALUE_SCALE;
-        let log_g = log_lo + fraction * rise;
+            .clamp(1, G1_TABLE_LEN - 1)
+            - 1;
+        let log_g = interpolate_log_g(i, libm::log(argument)).ok_or(out_of_range)?;
         Ok(DRAG_SCALE * libm::pow(10.0, log_g) / v)
     }
 
@@ -253,6 +245,53 @@ impl DragModel for G1Drag {
             libm::sqrt(LAST_ARGUMENT * ARGUMENT_SCALE) / REFERENCE_SPEED_OF_SOUND_MPS,
         )
     }
+}
+
+/// Entry `i` of the table as (ln A, log₁₀ G). The integer difference is
+/// exact, so log₁₀ G is the printed value to the nearest double.
+fn node(i: usize) -> Option<(f64, f64)> {
+    let &(argument, value) = G1_TABLE.get(i)?;
+    Some((
+        libm::log(f64::from(argument)),
+        (i64::from(value) - VALUE_OFFSET) as f64 / VALUE_SCALE,
+    ))
+}
+
+/// Width and secant slope of the interval from entry `i` to `i + 1`, in
+/// (ln A, log₁₀ G).
+fn secant(i: usize) -> Option<(f64, f64)> {
+    let ((x0, y0), (x1, y1)) = (node(i)?, node(i + 1)?);
+    let h = x1 - x0;
+    Some((h, (y1 - y0) / h))
+}
+
+/// The shape-preserving slope d log₁₀ G / d ln A at entry `i`: the weighted
+/// harmonic mean of the adjacent secants inside the table, the limited
+/// three-point slope at its ends (the slopes of
+/// [`Interpolation::MonotoneCubic`](super::Interpolation::MonotoneCubic)).
+/// It depends only on the neighbouring entries, so it is computed where it
+/// is needed.
+fn slope(i: usize) -> Option<f64> {
+    if i == 0 {
+        let ((h0, d0), (h1, d1)) = (secant(0)?, secant(1)?);
+        Some(end_slope(h0, d0, h1, d1))
+    } else if i + 1 == G1_TABLE_LEN {
+        let ((h0, d0), (h1, d1)) = (secant(i - 1)?, secant(i.checked_sub(2)?)?);
+        Some(end_slope(h0, d0, h1, d1))
+    } else {
+        let ((hp, dp), (hn, dn)) = (secant(i - 1)?, secant(i)?);
+        Some(interior_slope(hp, dp, hn, dn))
+    }
+}
+
+/// log₁₀ G at x = ln A on the interval from entry `i` to `i + 1`, by the
+/// cubic Hermite polynomial with the shape-preserving slopes. It passes
+/// through both printed values, so at a tabulated argument it returns the
+/// printed value (t = 0 exactly), and its slope is continuous.
+fn interpolate_log_g(i: usize, x: f64) -> Option<f64> {
+    let ((x0, y0), (x1, y1)) = (node(i)?, node(i + 1)?);
+    let h = x1 - x0;
+    Some(hermite((x - x0) / h, h, y0, y1, slope(i)?, slope(i + 1)?))
 }
 
 #[cfg(test)]
@@ -286,57 +325,97 @@ mod tests {
         }
     }
 
-    /// The interpolation error bound stated in the documentation, from the
-    /// printed values: |f''| h²/8 in log₁₀ G, with f'' from the second
-    /// divided difference over three entries at the interval's own step.
+    /// log₁₀ G at argument `a` by linear interpolation in A.
+    fn linear(a: f64) -> f64 {
+        let i = G1_TABLE
+            .partition_point(|&(x, _)| f64::from(x) <= a)
+            .clamp(1, G1_TABLE_LEN - 1);
+        let ((a0, l0), (a1, l1)) = (G1_TABLE[i - 1], G1_TABLE[i]);
+        let t = (a - f64::from(a0)) / f64::from(a1 - a0);
+        ((1.0 - t) * f64::from(l0) + t * f64::from(l1)) / VALUE_SCALE - 10.0
+    }
+
+    /// The differences from linear interpolation stated in the
+    /// documentation, relative in C_D (ln 10 times the difference in
+    /// log₁₀ G), sampled at 19 points inside every interval.
     #[test]
-    fn interpolation_error_bound() {
-        let value = |a: u16| {
-            G1_TABLE
-                .iter()
-                .find(|e| e.0 == a)
-                .map(|e| f64::from(e.1) / VALUE_SCALE)
-        };
-        let second = |x0: u16, x1: u16, x2: u16| -> Option<f64> {
-            let (y0, y1, y2) = (value(x0)?, value(x1)?, value(x2)?);
-            let (x0, x1, x2) = (f64::from(x0), f64::from(x1), f64::from(x2));
-            Some(2.0 * ((y2 - y1) / (x2 - x1) - (y1 - y0) / (x1 - x0)) / (x2 - x0))
-        };
-        // (lowest argument, end of the region, documented C_D bound).
+    fn difference_from_linear_interpolation() {
+        // (lowest argument, end of the region, documented bound).
         let regions: [(u16, u16, f64); 7] = [
-            (1, 5, 1.8e-2),
-            (5, 20, 2.5e-3),
-            (20, 51, 1.44e-4),
-            (51, 100, 5.8e-5),
-            (100, 9100, 2.9e-5),
-            (9100, 32900, 5.8e-5),
-            (8990, 9100, 2.9e-5),
+            (1, 5, 3.0e-2),
+            (5, 20, 2.1e-3),
+            (20, 50, 1.5e-4),
+            (50, 100, 4.0e-5),
+            (100, 2010, 2.5e-5),
+            (2010, 9100, 7.0e-5),
+            (9100, 32900, 3.5e-5),
         ];
+        let rounding = 0.5e-4 * core::f64::consts::LN_10;
         for &(lo, hi, bound) in &regions {
             let mut worst: f64 = 0.0;
-            for pair in G1_TABLE.windows(2) {
-                let ((a, _), (b, _)) = (pair[0], pair[1]);
-                if a < lo || a >= hi {
+            for i in 0..G1_TABLE_LEN - 1 {
+                let (a0, a1) = (G1_TABLE[i].0, G1_TABLE[i + 1].0);
+                if a0 < lo || a0 >= hi {
                     continue;
                 }
-                let h = b - a;
-                let curvature = [
-                    second(a.saturating_sub(h), a, b),
-                    second(a, b, b + h),
-                    second(a.saturating_sub(h), a, a + h),
-                ]
-                .into_iter()
-                .flatten()
-                .map(f64::abs)
-                .fold(0.0, f64::max);
-                let error = curvature * f64::from(h) * f64::from(h) / 8.0;
-                worst = worst.max(error * core::f64::consts::LN_10);
+                for k in 1..20 {
+                    let a = f64::from(a0) + f64::from(k) / 20.0 * f64::from(a1 - a0);
+                    let cubic = interpolate_log_g(i, libm::log(a)).unwrap();
+                    worst = worst.max((cubic - linear(a)).abs() * core::f64::consts::LN_10);
+                }
             }
-            assert!(worst > 0.0 && worst <= bound, "[{lo}, {hi}): {worst}");
             assert!(
-                worst > 0.8 * bound,
-                "[{lo}, {hi}): bound {bound} loose, {worst}"
+                worst <= bound && worst > 0.8 * bound,
+                "[{lo}, {hi}): {worst}"
             );
+            // Above argument 50 (Mach 0.207) within the printed rounding.
+            if lo >= 50 {
+                assert!(worst < rounding, "[{lo}, {hi}): {worst}");
+            }
         }
+    }
+
+    /// The low-speed accuracy stated in the documentation: rebuilt from
+    /// every second entry below argument 50, the same cubic in ln A
+    /// reproduces the omitted printed values within 2.0e-4 relative in C_D,
+    /// whereas linear interpolation in A misses them by up to 7e-2.
+    #[test]
+    fn low_speed_entries_reproduced_from_every_second_entry() {
+        use crate::drag::{Interpolation, interpolate, shape_preserving_slopes};
+        use alloc::vec::Vec;
+        let kept: Vec<(u16, u32)> = G1_TABLE
+            .iter()
+            .copied()
+            .filter(|&(a, _)| a > 50 || a % 2 == 1)
+            .collect();
+        let x: Vec<f64> = kept.iter().map(|&(a, _)| libm::log(f64::from(a))).collect();
+        let a: Vec<f64> = kept.iter().map(|&(a, _)| f64::from(a)).collect();
+        let y: Vec<f64> = kept
+            .iter()
+            .map(|&(_, l)| f64::from(l) / VALUE_SCALE)
+            .collect();
+        let slopes_ln = shape_preserving_slopes(&x, &y);
+        let (mut cubic_worst, mut linear_worst): (f64, f64) = (0.0, 0.0);
+        for &(arg, l) in G1_TABLE.iter().filter(|&&(a, _)| a <= 50 && a % 2 == 0) {
+            let printed = f64::from(l) / VALUE_SCALE;
+            let at = f64::from(arg);
+            let cubic = interpolate(
+                &x,
+                &y,
+                &slopes_ln,
+                Interpolation::MonotoneCubic,
+                libm::log(at),
+            )
+            .unwrap();
+            let linear = interpolate(&a, &y, &slopes_ln, Interpolation::Linear, at).unwrap();
+            cubic_worst = cubic_worst.max((cubic - printed).abs());
+            linear_worst = linear_worst.max((linear - printed).abs());
+        }
+        let (cubic_worst, linear_worst) = (
+            cubic_worst * core::f64::consts::LN_10,
+            linear_worst * core::f64::consts::LN_10,
+        );
+        assert!(cubic_worst < 2.0e-4, "{cubic_worst}");
+        assert!(linear_worst > 5e-2, "{linear_worst}");
     }
 }
