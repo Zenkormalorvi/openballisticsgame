@@ -23,7 +23,8 @@ use openballistics::atmosphere::{
     UniformAtmosphere,
 };
 use openballistics::drag::{
-    ConstantDrag, DragModel, DragTable, G1Drag, IngallsDrag, Interpolation, SmallSphereDrag,
+    ConstantDrag, DragModel, DragTable, G1Drag, G2Drag, G5Drag, G6Drag, G7Drag, G8Drag,
+    IngallsDrag, Interpolation, SmallSphereDrag,
 };
 use openballistics::effects::{EarthRotation, MuzzleConditions, aerodynamic_jump};
 use openballistics::estimation::{
@@ -814,6 +815,34 @@ fn main() -> Result<(), Error> {
     )
     .with_elevation(Angle::from_moa(45.0));
     out.insert("g1Trajectory".into(), trajectory(&shot, &yards(100.0, 15))?);
+    // The table-based standard drag functions: at the ends of their range,
+    // at points and between points (including irregular spacings).
+    let standard_mach = [
+        0.0, 0.33, 0.7125, 0.9, 0.9625, 1.0, 1.0123, 1.45, 2.33, 4.1, 5.0,
+    ];
+    fn drag_coefficients<D: DragModel>(model: &D, mach: &[f64]) -> Result<Vec<f64>, Error> {
+        mach.iter().map(|&m| model.drag_coefficient(m)).collect()
+    }
+    out.insert(
+        "standardDragCoefficients".into(),
+        json!({
+            "g2": drag_coefficients(&G2Drag::new(), &standard_mach)?,
+            "g5": drag_coefficients(&G5Drag::new(), &standard_mach)?,
+            "g6": drag_coefficients(&G6Drag::new(), &standard_mach)?,
+            "g7": drag_coefficients(&G7Drag::new(), &standard_mach)?,
+            "g8": drag_coefficients(&G8Drag::new(), &standard_mach)?,
+        }),
+    );
+    let shot = Shot::new(
+        Projectile::new(
+            G7Drag::new(),
+            BallisticCoefficient::new(ArealDensity::from_pounds_per_square_inch(0.25))?,
+        ),
+        StandardAtmosphere::new(),
+        Velocity::from_feet_per_second(2800.0),
+    )
+    .with_elevation(Angle::from_moa(40.0));
+    out.insert("g7Trajectory".into(), trajectory(&shot, &yards(100.0, 12))?);
     let shot = Shot::new(
         Projectile::new(
             IngallsDrag::new(),

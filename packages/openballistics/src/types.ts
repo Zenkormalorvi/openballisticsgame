@@ -40,6 +40,18 @@ export type Interpolation =
  *   authors' extrapolation, used as printed. Above Mach 0.207 it differs from
  *   linear interpolation by at most 6.6e-5 relative, within the rounding of
  *   the printed values.
+ * - `g2`, `g5`, `g6`, `g7`, `g8` (experimental): the G2, G5, G6, G7 and G8
+ *   standard drag functions (Projectile Types 2, 5, 6, 7 and 8), for
+ *   ballistic coefficients referenced to them. The tables are the BRL
+ *   standard drag functions as distributed by JBM Ballistics
+ *   (jbmballistics.com), who state that they obtained them from BRL; they
+ *   have not been checked against the original BRL table files, which are
+ *   not publicly available. They agree with McCoy's Table 6.1 at its 22
+ *   Mach numbers to its printed three decimals. All points are used as
+ *   distributed (85, 76, 79, 84 and 78 points, C_D to four decimals),
+ *   interpolated in Mach number by a shape-preserving cubic (continuous
+ *   slope). Defined from Mach 0 to 5. May change if the BRL tables become
+ *   available.
  * - `ingalls`: the Ingalls drag function, the drag of the standard
  *   projectile of the Ingalls ballistic tables (J. M. Ingalls, *Ingalls'
  *   Ballistic Tables*, Artillery Circular M, revised 1917, p. IV), from its
@@ -73,6 +85,11 @@ export type DragModel =
       readonly dragCoefficient: number;
     }
   | { readonly kind: "g1" }
+  | { readonly kind: "g2" }
+  | { readonly kind: "g5" }
+  | { readonly kind: "g6" }
+  | { readonly kind: "g7" }
+  | { readonly kind: "g8" }
   | { readonly kind: "ingalls" }
   | { readonly kind: "smallSphere" };
 

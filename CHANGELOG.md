@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Error::MachOutOfRange`. Above 1200 m/s (Mach 3.514) the 1924 values are
   the table authors' extrapolation, used as printed. Agrees with the G1
   column of McCoy's Table 6.1 within 0.00056 from Mach 0.5 to 4.0.
+- `drag::G2Drag`, `G5Drag`, `G6Drag`, `G7Drag` and `G8Drag` (JavaScript
+  `{ kind: "g2" }`, `"g5"`, `"g6"`, `"g7"`, `"g8"`), experimental: the G2,
+  G5, G6, G7 and G8 standard drag functions. The tables are the BRL
+  standard drag functions as distributed by JBM Ballistics
+  (jbmballistics.com), who state that they obtained them from BRL; they
+  have not been checked against the original BRL table files, which are not
+  publicly available, and agree with McCoy's Table 6.1 at its 22 Mach
+  numbers to its printed three decimals. All points are used as distributed,
+  interpolated in Mach number by a shape-preserving cubic. Defined from
+  Mach 0 to 5; a Mach number outside is `Error::MachOutOfRange`.
 
 ## [0.6.1] - 2026-11-29
 

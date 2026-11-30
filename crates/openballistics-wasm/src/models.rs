@@ -12,7 +12,8 @@ use openballistics::atmosphere::{
     Air, ArmyStandardMetro, Atmosphere, SiteAtmosphere, StandardAtmosphere, UniformAtmosphere,
 };
 use openballistics::drag::{
-    ConstantDrag, DragModel, DragTable, G1Drag, IngallsDrag, SmallSphereDrag,
+    ConstantDrag, DragModel, DragTable, G1Drag, G2Drag, G5Drag, G6Drag, G7Drag, G8Drag,
+    IngallsDrag, SmallSphereDrag,
 };
 use openballistics::trajectory::{
     HeightProfileWind, RangeSegmentedWind, Wind, WindModel, WindRate,
@@ -28,6 +29,16 @@ pub enum AnyDrag {
     Constant(ConstantDrag),
     /// The G1 standard drag function.
     G1(G1Drag),
+    /// The G2 standard drag function.
+    G2(G2Drag),
+    /// The G5 standard drag function.
+    G5(G5Drag),
+    /// The G6 standard drag function.
+    G6(G6Drag),
+    /// The G7 standard drag function.
+    G7(G7Drag),
+    /// The G8 standard drag function.
+    G8(G8Drag),
     /// The Ingalls drag function.
     Ingalls(IngallsDrag),
     /// Miller's small-sphere drag function.
@@ -40,6 +51,11 @@ impl DragModel for AnyDrag {
             Self::Table(m) => m.drag_coefficient(mach),
             Self::Constant(m) => m.drag_coefficient(mach),
             Self::G1(m) => m.drag_coefficient(mach),
+            Self::G2(m) => m.drag_coefficient(mach),
+            Self::G5(m) => m.drag_coefficient(mach),
+            Self::G6(m) => m.drag_coefficient(mach),
+            Self::G7(m) => m.drag_coefficient(mach),
+            Self::G8(m) => m.drag_coefficient(mach),
             Self::Ingalls(m) => m.drag_coefficient(mach),
             Self::SmallSphere(m) => m.drag_coefficient(mach),
         }
@@ -50,6 +66,11 @@ impl DragModel for AnyDrag {
             Self::Table(m) => m.mach_range(),
             Self::Constant(m) => m.mach_range(),
             Self::G1(m) => m.mach_range(),
+            Self::G2(m) => m.mach_range(),
+            Self::G5(m) => m.mach_range(),
+            Self::G6(m) => m.mach_range(),
+            Self::G7(m) => m.mach_range(),
+            Self::G8(m) => m.mach_range(),
             Self::Ingalls(m) => m.mach_range(),
             Self::SmallSphere(m) => m.mach_range(),
         }

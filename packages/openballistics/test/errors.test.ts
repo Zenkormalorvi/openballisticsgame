@@ -164,6 +164,15 @@ describe("out of range", () => {
       expect(details.min).toBe(10 / (1120.27 * 0.3048));
       expect(details.max).toBe(Math.sqrt(3_290_000) / (1120.27 * 0.3048));
     }
+    // The G2, G5, G6, G7 and G8 tables run from Mach 0 to 5.
+    for (const kind of ["g2", "g5", "g6", "g7", "g8"] as const) {
+      for (const mach of [-0.01, 5.01]) {
+        details = expectKind(thrownBy(() => dragCoefficient({ kind }, mach)), OutOfRangeError, "MachOutOfRange");
+        expect(details.mach).toBe(mach);
+        expect(details.min).toBe(0);
+        expect(details.max).toBe(5);
+      }
+    }
   });
 
   it("reports an altitude outside the atmosphere", () => {

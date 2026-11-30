@@ -88,9 +88,10 @@ source and every numerical step under error control.
 - Drag models (`openballistics::drag`): tabulated drag coefficient versus
   Mach curves with validated input, shape-preserving cubic or linear
   interpolation, and no silent extrapolation; a constant drag coefficient;
-  three built-in reference drag functions from public sources (the G1
-  standard drag function, the Ingalls drag function and Miller's
-  small-sphere drag function); and a trait for custom models.
+  built-in reference drag functions from public sources (the G1 standard
+  drag function; the G2, G5, G6, G7 and G8 standard drag functions,
+  experimental; the Ingalls drag function and Miller's small-sphere drag
+  function); and a trait for custom models.
 - Drag estimation from geometry (`openballistics::estimation`): the
   zero-yaw drag coefficient and its components (head, skin friction,
   rotating band, boattail, base) from a projectile's dimensions, by
@@ -241,8 +242,8 @@ where Ṽ is the speed relative to the air (R. L. McCoy, *Modern Exterior
 Ballistics*, Ch. 5 and 6). Drag tables are used at full resolution and are
 never extrapolated beyond their Mach range.
 
-Three reference drag functions are built in, evaluated from the values
-their public sources print:
+Eight reference drag functions are built in, evaluated from the values
+their public sources give:
 
 - `drag::G1Drag` (`{ kind: "g1" }` in JavaScript): the G1 standard drag
   function (Projectile Type 1, the Gâvre Commission's function), for the usual
@@ -266,6 +267,25 @@ their public sources print:
   most 6.6 × 10⁻⁵ relative, less than the rounding of the printed values (1.15
   × 10⁻⁴); at lower speeds, where linear interpolation in v²/100 loses
   accuracy, the cubic in the logarithm still reproduces the table.
+- `drag::G2Drag`, `G5Drag`, `G6Drag`, `G7Drag` and `G8Drag` (`{ kind: "g2" }`,
+  `"g5"`, `"g6"`, `"g7"`, `"g8"` in JavaScript), experimental: the G2, G5,
+  G6, G7 and G8 standard drag functions (Projectile Types 2, 5, 6, 7 and 8),
+  for ballistic coefficients referenced to them, such as the G7 ballistic
+  coefficients published for many long boattail rifle bullets. The tables
+  are the US Army Ballistic Research Laboratory's standard drag functions as
+  distributed by JBM Ballistics (jbmballistics.com), who state that they
+  obtained them from BRL. They have not been checked against the original
+  BRL table files, which are not publicly available. They agree with the
+  coarse summary in McCoy's Table 6.1 at its 22 Mach numbers to its printed
+  three decimals. All points are used as distributed (85, 76, 79, 84 and 78
+  points, C_D to four decimals, Mach 0 to 5), interpolated in Mach number
+  by a shape-preserving cubic, which keeps the slope continuous. Rebuilt
+  from every second point, the cubic reproduces the omitted points better
+  than linear interpolation for all five tables; the two differ mainly in
+  the transonic drag rise (by up to 0.0075 in C_D), and in a G7 rifle
+  trajectory to 1000 m by at most 6.3 × 10⁻⁵ in speed. The functions are
+  defined from Mach 0 to 5 and may change if the BRL tables become
+  available.
 - `drag::IngallsDrag` (`{ kind: "ingalls" }` in JavaScript): the drag of the
   standard projectile of the Ingalls ballistic tables, from the seven-zone
   Mayevski–Zaboudski retardation law R = A vⁿ of J. M. Ingalls, *Ingalls'
@@ -289,10 +309,8 @@ their public sources print:
   in Diameter*, UCRL-52755, 1979, Table 1), from Mach 1/1120.27 to about
   4.0. It is not the same function as McCoy's sphere function G_SP.
 
-The other standard drag functions (G2, G5, G6, G7, G8, RA4 and others) are
-not built in, because no public primary source of their full tables was
-available. Any such table can be supplied as a `DragTable` (`{ kind:
-"table" }`).
+Other reference drag functions, such as RA4, are not built in. Any such
+table can be supplied as a `DragTable` (`{ kind: "table" }`).
 
 ### Drag estimation from geometry
 
@@ -535,7 +553,8 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
   quadrature in the tests) into the Siacci space, time, inclination and
   altitude functions and compared with McCoy's G1 tables, the published
   Ingalls Table I and Miller Table M; the G1 and Ingalls functions also
-  reproduce McCoy's Table 6.1.
+  reproduce McCoy's Table 6.1. The G2, G5, G6, G7 and G8 tables agree with
+  McCoy's Table 6.1 to its printed three decimals.
 - The WebAssembly build, called through the JavaScript package, is checked
   against the native build on a set of scenarios covering every input kind;
   results agree to 1e-12 relative.
@@ -545,9 +564,11 @@ serve `examples/typescript` and open `browser.html` to run it in a browser.
 
 - Results are approximate simulations of a physical model. They must be
   verified independently before any real-world use.
-- Of the standard drag functions only G1 is built in; for G7 and others
-  supply your own drag table. The built-in G1, Ingalls and small-sphere
-  functions are defined only over the velocity ranges of their sources.
+- The built-in G2, G5, G6, G7 and G8 tables come from a secondary
+  distribution and have not been checked against the original BRL files.
+  Other standard drag functions (such as RA4) are not built in; supply your
+  own drag table. The built-in drag functions are defined only over the Mach
+  ranges of their sources.
 - The modified point-mass model keeps only the yaw of repose, not the
   transient yawing motion, and neglects the pitch-damping force and moment;
   the six-degree-of-freedom model (optional feature) includes both, but

@@ -14,22 +14,31 @@
 //! never extrapolates beyond the first or last Mach number and returns
 //! [`Error::MachOutOfRange`] instead.
 //!
-//! Three reference drag functions from public sources are built in:
-//! [`G1Drag`], the G1 standard drag function, evaluated from the 1924
-//! table of the US Army Ordnance Department; [`IngallsDrag`], the drag of
-//! the standard projectile of the Ingalls ballistic tables; and
-//! [`SmallSphereDrag`], D. G. Miller's drag function for small spheres.
-//! Other reference drag functions (such as G7) can be supplied as a
-//! [`DragTable`].
+//! Reference drag functions built in:
+//!
+//! - [`G1Drag`], the G1 standard drag function, evaluated from the 1924
+//!   table of the US Army Ordnance Department;
+//! - [`G2Drag`], [`G5Drag`], [`G6Drag`], [`G7Drag`] and [`G8Drag`], the
+//!   G2, G5, G6, G7 and G8 standard drag functions, from the US Army
+//!   Ballistic Research Laboratory's tables as distributed by JBM
+//!   Ballistics (experimental);
+//! - [`IngallsDrag`], the drag of the standard projectile of the Ingalls
+//!   ballistic tables;
+//! - [`SmallSphereDrag`], D. G. Miller's drag function for small spheres.
+//!
+//! Other reference drag functions can be supplied as a [`DragTable`].
 
 mod analytic;
 mod g1;
 mod g1_table;
+mod standard;
+mod standard_tables;
 
 use alloc::vec::Vec;
 
 pub use analytic::{IngallsDrag, SmallSphereDrag};
 pub use g1::G1Drag;
+pub use standard::{G2Drag, G5Drag, G6Drag, G7Drag, G8Drag};
 
 use crate::error::Error;
 

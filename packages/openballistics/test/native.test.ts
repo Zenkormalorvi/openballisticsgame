@@ -521,6 +521,26 @@ const scenarios: Record<string, () => unknown> = {
       },
       yards(100, 15),
     ),
+  standardDragCoefficients: () => {
+    const mach = [0.0, 0.33, 0.7125, 0.9, 0.9625, 1.0, 1.0123, 1.45, 2.33, 4.1, 5.0];
+    return {
+      g2: mach.map((m) => dragCoefficient({ kind: "g2" }, m)),
+      g5: mach.map((m) => dragCoefficient({ kind: "g5" }, m)),
+      g6: mach.map((m) => dragCoefficient({ kind: "g6" }, m)),
+      g7: mach.map((m) => dragCoefficient({ kind: "g7" }, m)),
+      g8: mach.map((m) => dragCoefficient({ kind: "g8" }, m)),
+    };
+  },
+  g7Trajectory: () =>
+    trajectory(
+      {
+        projectile: { drag: { kind: "g7" }, ballisticCoefficient: { value: units.fromPoundsPerSquareInch(0.25) } },
+        atmosphere: { kind: "standard" },
+        muzzleVelocity: units.fromFeetPerSecond(2800),
+        elevation: units.fromMoa(40),
+      },
+      yards(100, 12),
+    ),
   ingallsTrajectory: () =>
     trajectory(
       {

@@ -19,7 +19,8 @@ use openballistics::atmosphere::{
     UniformAtmosphere,
 };
 use openballistics::drag::{
-    ConstantDrag, DragTable, G1Drag, IngallsDrag, Interpolation, SmallSphereDrag,
+    ConstantDrag, DragTable, G1Drag, G2Drag, G5Drag, G6Drag, G7Drag, G8Drag, IngallsDrag,
+    Interpolation, SmallSphereDrag,
 };
 use openballistics::effects::{EarthRotation, MuzzleConditions};
 use openballistics::estimation::{BoundaryLayer, ProjectileGeometry};
@@ -83,6 +84,16 @@ pub enum DragInput {
     },
     /// The G1 standard drag function.
     G1,
+    /// The G2 standard drag function.
+    G2,
+    /// The G5 standard drag function.
+    G5,
+    /// The G6 standard drag function.
+    G6,
+    /// The G7 standard drag function.
+    G7,
+    /// The G8 standard drag function.
+    G8,
     /// The Ingalls drag function.
     Ingalls,
     /// Miller's small-sphere drag function.
@@ -119,6 +130,11 @@ impl DragInput {
                 AnyDrag::Constant(ConstantDrag::new(*drag_coefficient)?)
             }
             Self::G1 => AnyDrag::G1(G1Drag::new()),
+            Self::G2 => AnyDrag::G2(G2Drag::new()),
+            Self::G5 => AnyDrag::G5(G5Drag::new()),
+            Self::G6 => AnyDrag::G6(G6Drag::new()),
+            Self::G7 => AnyDrag::G7(G7Drag::new()),
+            Self::G8 => AnyDrag::G8(G8Drag::new()),
             Self::Ingalls => AnyDrag::Ingalls(IngallsDrag::new()),
             Self::SmallSphere => AnyDrag::SmallSphere(SmallSphereDrag::new()),
         })
