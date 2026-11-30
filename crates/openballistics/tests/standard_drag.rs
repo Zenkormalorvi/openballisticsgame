@@ -200,6 +200,40 @@ fn cubic_between_points() {
 }
 
 #[test]
+fn cubic_in_first_interval() {
+    // G2 from Mach 0 to 0.05 (JBM mcg2.txt: 0.00 0.2303, 0.05 0.2298,
+    // 0.10 0.2287). At the first point the slope is that of the quadratic
+    // through the three end points: with secants δ0, δ1 over h0, h1 that
+    // quadratic is p(x) = y0 + δ0 (x − x0) + c (x − x0)(x − x1) with
+    // c = (δ1 − δ0)/(h0 + h1), so p'(x0) = δ0 − c h0
+    // = ((2h0 + h1)δ0 − h0 δ1)/(h0 + h1). It is used unlimited because it
+    // has the sign of δ0 and δ0, δ1 agree in sign. At the second point the
+    // slope is the weighted harmonic mean of δ0 and δ1. Written out here
+    // independently of the library.
+    let (x, y) = ([0.0, 0.05, 0.10], [0.2303, 0.2298, 0.2287]);
+    let (h0, h1) = (x[1] - x[0], x[2] - x[1]);
+    let (d0, d1) = ((y[1] - y[0]) / h0, (y[2] - y[1]) / h1);
+    let slope_0 = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
+    assert!(slope_0 * d0 > 0.0 && d0 * d1 > 0.0);
+    let (w1, w2) = (2.0 * h1 + h0, h1 + 2.0 * h0);
+    let slope_1 = (w1 + w2) / (w1 / d0 + w2 / d1);
+    let model = G2Drag::new();
+    for t in [0.0, 0.2, 0.5, 0.9, 1.0] {
+        let mach = x[0] + t * h0;
+        let (t2, t3) = (t * t, t * t * t);
+        let expected = (2.0 * t3 - 3.0 * t2 + 1.0) * y[0]
+            + (t3 - 2.0 * t2 + t) * h0 * slope_0
+            + (-2.0 * t3 + 3.0 * t2) * y[1]
+            + (t3 - t2) * h0 * slope_1;
+        let actual = model.drag_coefficient(mach).unwrap();
+        assert!(
+            rel(actual, expected) < 1e-13,
+            "Mach {mach}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
 fn continuous_with_continuous_slope() {
     // At points of each table, including points where the spacing changes
     // (0.70/0.725 and 1.40/1.50 in G7, 4.00/4.20 in all), the function is

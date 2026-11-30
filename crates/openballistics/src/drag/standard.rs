@@ -27,11 +27,12 @@
 //!   points better than linear interpolation for all five tables (worst
 //!   absolute C_D error, the two alternating halves: G2 0.011 against
 //!   0.021, G5 0.0020 against 0.0080, G6 0.0014 against 0.0066, G7 0.019
-//!   against 0.030, G8 0.0089 against 0.020; the r.m.s. error is 1.6 to 4.5
+//!   against 0.030, G8 0.0089 against 0.020; the r.m.s. error is 1.7 to 5.5
 //!   times smaller).
 //! - With the full tables the two differ by at most 0.0062 (G2), 0.0019
 //!   (G5), 0.0017 (G6), 0.0075 (G7) and 0.0051 (G8) in C_D, all in the
-//!   transonic drag rise near Mach 0.93 to 1.04 (up to 2.6 % relative);
+//!   transonic drag rise near Mach 0.93 to 1.04 (up to 2.6 % of the linearly
+//!   interpolated value);
 //!   below Mach 0.85 and above Mach 1.25 by at most 0.0011 (G5, below
 //!   Mach 0.85) and otherwise 0.00035.
 //! - In a G7 rifle trajectory (ballistic coefficient 0.25 lb/in²,
@@ -147,7 +148,7 @@ macro_rules! standard_drag_function {
         /// no extremum. Rebuilt from every second point, this cubic
         /// reproduces the omitted points of each of the five tables better
         /// than linear interpolation does. The two differ mainly in the
-        /// transonic drag rise, by up to 0.0075 in C_D (2.6 % relative) in
+        /// transonic drag rise, by up to 0.0075 in C_D (about 2.6 %) in
         /// the five tables, and by at most 0.0011 below Mach 0.85 and
         /// above Mach 1.25. In a G7 rifle trajectory (0.25 lb/in²,
         /// 2800 ft/s, to 1000 m) the choice changes the speed by at most
@@ -155,7 +156,9 @@ macro_rules! standard_drag_function {
         ///
         /// # Integration
         ///
-        /// In a tested G7 trajectory (0.25 lb/in², 2800 ft/s, standard
+        /// The convergence test uses the G7 function, whose table is built
+        /// and interpolated in the same way as the other four. In a G7
+        /// trajectory (0.25 lb/in², 2800 ft/s, standard
         /// atmosphere, slowing to Mach 1.01 at 1000 m) the default
         /// tolerances agree with a tight-tolerance reference within
         /// 8.3 × 10⁻⁹ m in height and 1.6 × 10⁻⁹ relative in speed (at
@@ -315,7 +318,7 @@ mod tests {
                     .collect();
                 let cubic = DragTable::new(&kept).unwrap();
                 let linear = DragTable::with_interpolation(&kept, Interpolation::Linear).unwrap();
-                let (mut cubic_squares, mut linear_squares) = (0.0, 0.0);
+                let (mut cubic_squares, mut linear_squares): (f64, f64) = (0.0, 0.0);
                 for (_, &(mach, cd)) in table.iter().enumerate().filter(|&(i, _)| omitted(i)) {
                     let c = (cubic.drag_coefficient(mach).unwrap() - cd).abs();
                     let l = (linear.drag_coefficient(mach).unwrap() - cd).abs();
@@ -324,7 +327,14 @@ mod tests {
                     cubic_squares += c * c;
                     linear_squares += l * l;
                 }
-                assert!(cubic_squares < linear_squares, "{name} half {parity}");
+                // The documented r.m.s. ratio (linear over cubic), 1.7 to
+                // 5.5 (measured 1.655 to 5.484, so this guards the
+                // documented values).
+                let ratio = libm::sqrt(linear_squares / cubic_squares);
+                assert!(
+                    (1.65..=5.5).contains(&ratio),
+                    "{name} half {parity}: {ratio}"
+                );
             }
             assert!(cubic_worst < linear_worst, "{name}");
             assert!(cubic_worst <= cubic_doc, "{name}: {cubic_worst}");

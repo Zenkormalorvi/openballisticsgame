@@ -282,7 +282,7 @@ their public sources give:
   by a shape-preserving cubic, which keeps the slope continuous. Rebuilt
   from every second point, the cubic reproduces the omitted points better
   than linear interpolation for all five tables; the two differ mainly in
-  the transonic drag rise (by up to 0.0075 in C_D), and in a G7 rifle
+  the transonic drag rise (by up to 0.0075 in C_D, about 2.6 %), and in a G7 rifle
   trajectory to 1000 m by at most 6.3 × 10⁻⁵ in speed. The functions are
   defined from Mach 0 to 5 and may change if the BRL tables become
   available.
