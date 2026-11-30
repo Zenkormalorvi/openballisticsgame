@@ -13,9 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function, evaluated from all 2947 printed values of Table Ia of War
   Department Document No. 1107, *Exterior Ballistic Tables Based on
   Numerical Integration* (1924), with log G interpolated through every
-  printed value by a shape-preserving cubic in ln(v²/100). Defined from 10 to about 1813.8 m/s (Mach 0.0293 to 5.312); a
-  Mach number outside is `Error::MachOutOfRange`. Agrees with the G1
-  column of McCoy's Table 6.1 within 0.00055 from Mach 0.5 to 4.0.
+  printed value by a shape-preserving cubic in ln(v²/100). Defined from 10
+  to about 1813.8 m/s (Mach 0.0293 to 5.312); a Mach number outside is
+  `Error::MachOutOfRange`. Above 1200 m/s (Mach 3.514) the 1924 values are
+  the table authors' extrapolation, used as printed. Agrees with the G1
+  column of McCoy's Table 6.1 within 0.00056 from Mach 0.5 to 4.0.
 
 ## [0.6.1] - 2026-11-29
 

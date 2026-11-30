@@ -30,7 +30,7 @@ use openballistics::units::{Angle, AngularVelocity, ArealDensity, Length, Time, 
 const A0_MPS: f64 = 1120.27 * 0.3048;
 /// a₀ in ft/s, as printed by McCoy for the Siacci tables (§6.4, p. 101).
 const A0_FPS: f64 = 1120.27;
-/// Standard density of the 1924 volume, kg/m³ (p. vi).
+/// Standard density of the 1924 volume, kg/m³ (p. ix, assumption 5).
 const RHO_0_SI: f64 = 1.2034;
 
 fn rel(a: f64, b: f64) -> f64 {
@@ -505,7 +505,7 @@ fn trajectory_with_army_standard_metro() {
 
 #[test]
 fn model_defining_constants() {
-    // 1.2034 kg/m³ (War Department Document No. 1107, p. vi) and
+    // 1.2034 kg/m³ (War Department Document No. 1107, p. ix) and
     // 1120.27 ft/s.
     assert!(
         rel(

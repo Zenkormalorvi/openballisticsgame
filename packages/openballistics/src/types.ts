@@ -30,15 +30,16 @@ export type Interpolation =
  * - `g1`: the G1 standard drag function (Projectile Type 1, the Gâvre
  *   function), for the usual G1 ballistic coefficient. Evaluated from all
  *   2947 printed values of Table Ia, "Log G(v)", of the US Army Ordnance
- *   Department's *Exterior Ballistic Tables Based on Numerical
- *   Integration*, Vol. I, War Department Document No. 1107 (1924), with
- *   log G interpolated by a shape-preserving cubic in ln(v²/100) (continuous
- *   slope), the speed of sound 1120.27 ft/s
- *   and the standard density 1.2034 kg/m³. Agrees with the G1 column of
- *   McCoy's Table 6.1 within 0.00055 from Mach 0.5 to 4.0. Defined from
- *   Mach 10/341.458… ≈ 0.0293 to ≈ 5.312 (v from 10 to about 1813.8 m/s).
- *   Above Mach 0.207 it differs from linear interpolation by at most 6.6e-5
- *   relative, within the rounding of the printed values.
+ *   Department's *Exterior Ballistic Tables Based on Numerical Integration*,
+ *   Vol. I, War Department Document No. 1107 (1924), with log G interpolated
+ *   by a shape-preserving cubic in ln(v²/100) (continuous slope), the speed
+ *   of sound 1120.27 ft/s and the standard density 1.2034 kg/m³. Agrees with
+ *   the G1 column of McCoy's Table 6.1 within 0.00056 from Mach 0.5 to 4.0.
+ *   Defined from Mach 10/341.458… ≈ 0.0293 to ≈ 5.312 (v from 10 to about
+ *   1813.8 m/s); above 1200 m/s (Mach 3.514) the 1924 values are the table
+ *   authors' extrapolation, used as printed. Above Mach 0.207 it differs from
+ *   linear interpolation by at most 6.6e-5 relative, within the rounding of
+ *   the printed values.
  * - `ingalls`: the Ingalls drag function, the drag of the standard
  *   projectile of the Ingalls ballistic tables (J. M. Ingalls, *Ingalls'
  *   Ballistic Tables*, Artillery Circular M, revised 1917, p. IV), from its

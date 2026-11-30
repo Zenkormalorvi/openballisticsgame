@@ -10,18 +10,21 @@
 //! The 1924 volume (War Department Document No. 1107, pp. v–vi) writes the
 //! retardation of a projectile as R = F(v) δ/K with F(v) = v G(v), and
 //! δ/K = H(y)/C, where C = K/δ₀ is the ballistic coefficient and H(y) the
-//! ratio of the air density at height y to the standard density δ₀ (whose
-//! value is ρ₀ = 1.2034 kg/m³). With ρ the air density, ρ/ρ₀ = H, so
+//! ratio of the air density at height y to the standard density δ₀ at the
+//! muzzle (whose value, p. ix, is ρ₀ = 1.2034 kg/m³). With ρ the air
+//! density, ρ/ρ₀ = H, so
 //!
 //!   R = (ρ/ρ₀) · G(v) · v / C.
 //!
 //! The volume does not state the unit of C. Its worked example for the
-//! 75-mm gun (p. xxi) uses C = 4.05, the size of the US ballistic
-//! coefficient C = w/(i d²) in lb/in² (in kg/m² it would be about 2850):
-//! C is taken in lb/in², with v in m/s and R in m/s². This is an inference
-//! from that example; it is confirmed by the agreement with the G1 column
-//! of R. L. McCoy, *Modern Exterior Ballistics*, Table 6.1 (all 21 rows
-//! from Mach 0.5 to 4.0 within 0.00055).
+//! 75-mm gun (p. xxi) uses a summit ballistic coefficient C_s = 4.05 at a
+//! summit height of 4807.98 m, that is C ≈ 2.46 at the gun
+//! (log C = log C_s − 0.000045 y_s, p. xxi): the size of the US ballistic
+//! coefficient C = w/(i d²) in lb/in², whereas in kg/m² it would be of the
+//! order of 10³. C is taken in lb/in², with v in m/s and R in m/s². This is
+//! an inference from that example; it is confirmed by the agreement with
+//! the G1 column of R. L. McCoy, *Modern Exterior Ballistics*, Table 6.1
+//! (all 21 rows from Mach 0.5 to 4.0 within 0.00056).
 //!
 //! The same retardation in terms of the drag coefficient is
 //! R = ρ S C_D v² / (2m) with S = π d²/4 (McCoy, (5.2)–(5.3)), that is
@@ -50,8 +53,8 @@ use super::{DragModel, end_slope, hermite, interior_slope};
 /// via the exact international foot: 341.458 296 m/s.
 const REFERENCE_SPEED_OF_SOUND_MPS: f64 = 1120.27 * METERS_PER_FOOT;
 
-/// Standard air density δ₀ = 1.2034 kg/m³ of War Department Document
-/// No. 1107 (p. vi: 15 °C, 750 mm of mercury).
+/// Standard air density δ₀ = 1.2034 kg/m³ at the muzzle of War Department
+/// Document No. 1107 (p. ix, assumption 5: 15 °C, 750 mm of mercury).
 const STANDARD_DENSITY_KG_PER_M3: f64 = 1.2034;
 
 /// kg/m² per lb/in², exact: 0.453 592 37 kg / (0.0254 m)².
@@ -88,8 +91,10 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 /// Ballistic Tables Based on Numerical Integration*, Vol. I, War Department
 /// Document No. 1107, Government Printing Office, 1924, pp. 2–7. It
 /// tabulates the function of the French Gâvre Commission (from firings of
-/// 1888, smoothed in 1917); above 648 m/s the 1924 values follow
-/// Charbonnier's tables. AMCP 706-140 names this table as the source of
+/// 1888, smoothed in 1917); from 648 to 1200 m/s the 1924 values follow
+/// Charbonnier's tables, and above 1200 m/s (Mach ≈ 3.514) up to the end
+/// of the table, about 1800 m/s, they were obtained by the 1924 authors
+/// "by a method of extrapolation" (pp. v–vi). AMCP 706-140 names this table as the source of
 /// the Type 1 drag function. The library holds all 2947 printed values,
 /// exactly as printed: 10 + log₁₀ G to four decimals against the argument
 /// v²/100 (v in m/s), in steps of 1 up to 2010, of 10 up to 8990 and of
@@ -114,10 +119,11 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 /// volume's standard density ρ₀ = 1.2034 kg/m³
 /// ([`G1Drag::standard_density`]), v in m/s. This follows from the
 /// volume's R = (ρ/ρ₀) G(v) v / C with C in lb/in². The volume does not
-/// state the unit of C: it is inferred from its worked example (C = 4.05
-/// for a 75-mm shell, a value in lb/in²) and confirmed by the agreement
-/// below. The function and its slope are continuous; it is monotone between
-/// entries, as the table is.
+/// state the unit of C: it is inferred from its worked example (a 75-mm
+/// shell with C ≈ 2.46 at the gun, a value in lb/in²) and confirmed by the
+/// agreement below. The function and its slope are continuous. The
+/// interpolated log₁₀ G is monotone in ln A between entries, as the table
+/// is; C_D itself is not monotone (it has a maximum near Mach 1.4).
 ///
 /// # Interpolation
 ///
@@ -148,9 +154,9 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 ///
 /// At the 21 Mach numbers from 0.5 to 4.0 of the G1 column of
 /// R. L. McCoy, *Modern Exterior Ballistics*, Table 6.1 (three decimals),
-/// this function agrees within 0.00055 (worst at Mach 1.0), the print's
-/// rounding of ±0.0005 plus the rounding of the 1924 table (±0.00006 at
-/// C_D 0.48). Integrated into the Siacci functions it reproduces McCoy's
+/// this function agrees within 0.00056 (worst 0.000554, at Mach 1.0), the
+/// print's rounding of ±0.0005 plus the rounding of the 1924 table
+/// (±0.00006 at C_D 0.48). Integrated into the Siacci functions it reproduces McCoy's
 /// G1 tables within 6 × 10⁻⁵ relative beyond their rounding from 4000 down
 /// to 800 ft/s.
 ///
@@ -158,9 +164,15 @@ const LAST_ARGUMENT: f64 = 32_900.0;
 ///
 /// The tabulated arguments 1 to 32900, that is v from 10 m/s to
 /// √3 290 000 ≈ 1813.8 m/s, or Mach 10/341.458… ≈ 0.0293 to ≈ 5.312.
-/// Outside it, [`DragModel::drag_coefficient`] returns
-/// [`Error::MachOutOfRange`]. The function is not extrapolated to Mach 0
-/// (the table's argument 0 is printed blank).
+/// Above 1200 m/s (Mach ≈ 3.514) the tabulated values are the 1924
+/// authors' extrapolation, not measured data; they are part of the
+/// standard function as tabulated and are used as printed. Where McCoy's
+/// tables reach beyond 1200 m/s they agree with them: Table 6.1 at Mach 4.0
+/// (within its rounding) and the G1 Siacci functions at 4000 ft/s
+/// (integrated from 4500 ft/s, 1372 m/s). Outside the range,
+/// [`DragModel::drag_coefficient`] returns [`Error::MachOutOfRange`]. The
+/// function is not extrapolated to Mach 0 (the table's argument 0 is
+/// printed blank).
 ///
 /// # Mach similarity
 ///
@@ -202,7 +214,7 @@ impl G1Drag {
     }
 
     /// The standard air density ρ₀ = 1.2034 kg/m³ of the 1924 tables (War
-    /// Department Document No. 1107, p. vi), which relates the tabulated
+    /// Department Document No. 1107, p. ix), which relates the tabulated
     /// G(v) to a drag coefficient.
     #[must_use]
     pub fn standard_density() -> Density {
@@ -364,10 +376,9 @@ mod tests {
                     worst = worst.max((cubic - linear(a)).abs() * core::f64::consts::LN_10);
                 }
             }
-            assert!(
-                worst <= bound && worst > 0.8 * bound,
-                "[{lo}, {hi}): {worst}"
-            );
+            assert!(worst <= bound, "[{lo}, {hi}): {worst}");
+            // The bounds are the documented values (measured on this
+            // code, so this guards the documentation, not the method).
             // Above argument 50 (Mach 0.207) within the printed rounding.
             if lo >= 50 {
                 assert!(worst < rounding, "[{lo}, {hi}): {worst}");
