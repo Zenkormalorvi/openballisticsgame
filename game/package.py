@@ -1,4 +1,4 @@
-"""Bundle the LÖVE source and the muOS launcher using only Python 3."""
+"""Produce the desktop LÖVE bundle and the muOS port."""
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -21,6 +21,7 @@ def main():
         for source in sorted((ROOT / "src").glob("*.lua")):
             add(game, source.name, source.read_bytes())
         add(game, "LICENSE", (ROOT.parent / "LICENSE").read_bytes())
+    (DIST / "Beacon-Ridge.love").write_bytes(bundle.getvalue())
     with ZipFile(DIST / "Beacon-Ridge-muOS.zip", "w") as port:
         for item in sorted((ROOT / "portmaster").rglob("*")):
             if item.is_file():
