@@ -1,3 +1,4 @@
+local Signals = require("signals")
 local Course = {}
 Course.__index = Course
 
@@ -13,6 +14,8 @@ Course.stations = stations
 
 function Course.new()
     local self = setmetatable({index=1, zoom=1, moving=false, mist=false, log={}, count=0}, Course)
+    self.links = {0,0,0,0,0}
+    self.prism, self.wave = 1, 1
     self:select(1)
     return self
 end
@@ -25,24 +28,35 @@ function Course:select(index)
     self.clock, self.last = 0, nil
 end
 
+function Course:base(completed)
+    local step=math.min(completed or self.links[self.index],2)
+    local dx=({0,82,-65})[step+1]
+    local dy=({0,-17,12})[step+1]
+    return self.station.x+dx,self.station.y+dy
+end
 function Course:target(at)
     local s, t = self.station, at or self.clock
-    if not self.moving then return s.x, s.y end
-    return s.x + s.swing * math.sin(t * 0.72), s.y + s.swing * 0.23 * math.sin(t * 1.05)
+    local x,y=self:base()
+    if not self.moving then return x,y end
+    return x + s.swing * math.sin(t * 0.72), y + s.swing * 0.23 * math.sin(t * 1.05)
+end
+
+function Course:code()
+    return Signals.code(self.index,self.links[self.index])
 end
 
 function Course:fire()
     if self.pulse then return false end
     self.pulse = {x=self.x, y=self.y, arrival=self.clock+self.station.travel,
-        moving=self.moving, mist=self.mist, zoom=self.zoom}
+        moving=self.moving, mist=self.mist, zoom=self.zoom, code=self:code(), prism=self.prism, wave=self.wave}
     return true
 end
 
 function Course:update(dt, dx, dy, fine)
     self.clock = self.clock + dt
     local speed = (fine and 40 or 140) / self.zoom
-    self.x = math.max(20, math.min(620, self.x + dx * dt * speed))
-    self.y = math.max(80, math.min(375, self.y + dy * dt * speed))
+    self.x = math.max(8, math.min(632, self.x + dx * dt * speed))
+    self.y = math.max(8, math.min(472, self.y + dy * dt * speed))
     local p = self.pulse
     if not p or self.clock < p.arrival then return end
     local tx, ty = self:target(p.arrival)
@@ -50,6 +64,13 @@ function Course:update(dt, dx, dy, fine)
     self.count = self.count + 1
     local sample = {id=self.count, station=self.index, u=u, v=v,
         moving=p.moving, mist=p.mist, zoom=p.zoom, contact=u*u+v*v <= 1}
+    sample.x, sample.y = p.x, p.y
+    sample.code, sample.prism, sample.wave = p.code.name, p.prism, p.wave
+    sample.matched = p.prism==p.code.prism and p.wave==p.code.wave
+    sample.linked = sample.contact and sample.matched and self.links[self.index]<3
+    if sample.linked then self.links[self.index]=self.links[self.index]+1 end
+    sample.completed = sample.linked and self.links[self.index]==3
+    self.returnTime = self.clock
     table.insert(self.log,sample)
     if #self.log > 60 then table.remove(self.log,1) end
     self.last, self.pulse = sample, nil

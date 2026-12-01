@@ -1,8 +1,17 @@
 # Beacon Ridge
 
-A range simulator for Linux PCs and the RG35XX Pro, built with LÖVE 11.5. Set up at one of five mountain stations, choose a fixed or traversing plate, and inspect it at 1x, 2x or 4x. Clear and mist conditions change visibility. Take as many observations as you like and switch stations when ready.
+Beacon Ridge is a 640×480 mountain relay game for Linux and the RG35XX Pro. Use a fictional pulse rifle to bring three remote beacons online at each of five mountain stations. The landscape fills the field view, with a visible rifle at 1× and a magnified optical display at 2× and 4×.
 
-Aim the instrument, send a pulse and wait for the receiver. Each pulse samples the scene at the position chosen on release after a station-specific delay. A traversing plate keeps moving during that interval. The notebook shows each return relative to the plate centre at the instant of sampling. Orange marks the selected reading. Smaller marks show recent readings with matching station, motion and visibility settings. A ring around a mark at the edge indicates a return outside the plotted area.
+![Mirror Inlet at 1× with the pulse rifle and receiver display](field-view.png)
+
+## First relay
+
+1. Enter Mirror Inlet and read the call sign in the upper-right corner.
+2. Open the **scope chart** with **C** on PC or **L1** on the handheld. Find the row for the call sign. Use up/down to select the prism or waveform dial, then left/right to match both values. Return with **Space** or **A**.
+3. Aim at the light-coloured disc and send a pulse. A matching contact lights the beacon and activates the next one at a different position. Repeat until the station reports **Station online**, then open setup and choose the next station.
+4. Try a traversing plate, mist, or the smaller summit targets. The plate keeps moving during the pulse delay. **Tab** or **Y** opens the shot notebook with the impact plot, code and receiver response.
+
+The chart controls the pulse colour and waveform used by the receiver. Chart and notebook views pause the instrument. Links persist across station changes during a session. After all three links at a station, the final plate stays available for practice.
 
 ## Play on a Linux PC
 
@@ -34,13 +43,15 @@ Press **Space** at setup to enter the range. Aim with the arrow keys, press **Sp
 | Open instrument or send pulse | A | Space |
 | Pan instrument | D-pad or left stick | Arrows or WASD |
 | Fine pan | Hold B | Hold Shift |
+| Open scope chart / return | L1 | C |
+| Toggle fullscreen | Automatic | F11 |
 | Cycle magnification | X | Z |
 | Open or close notebook | Y | Tab |
 | Browse readings | D-pad left/right | Left/right arrows |
 | Pause and open setup / resume | Start | Enter |
 | Quit from setup | Select | Esc |
 
-The notebook holds the last 60 readings from this session. Each completed reading also appends to `observations.csv` in the LÖVE save directory (under `beaconridge/save/` on muOS). The CSV includes time, station, target motion, visibility, optic setting, air readings and the sample position in plate radii, with positive axes pointing right and down. Setup and notebook views pause the simulation.
+The notebook holds the last 60 readings from this session. Each completed reading also appends to `relay-observations.csv` in the LÖVE save directory (under `beaconridge/save/` on muOS). The CSV includes time, station, target motion, visibility, optic setting, air readings and the sample position in plate radii, with positive axes pointing right and down. It also records the call sign, prism, waveform and receiver response. Setup and notebook views pause the simulation.
 
 ## Develop
 
