@@ -1,6 +1,8 @@
 # Beacon Ridge
 
-A LÖVE 11.5 arcade target course for the Anbernic RG35XX Pro running muOS with PortMaster. Shoot pulses at signal discs across five mountain stations. A pulse lands where you fired it after a short delay. The discs keep moving during flight. Each station gives you three pulses. The outer, middle and centre rings score 30, 60 and 100 points. A perfect run is 1,500 points. Your course best saves locally.
+A handheld range simulator for LÖVE 11.5 on the RG35XX Pro. Set up at one of five mountain stations, choose a fixed or traversing plate, and inspect it at 1x, 2x or 4x. Clear and mist conditions change visibility. Take as many observations as you like and switch stations when ready.
+
+Aim the instrument, send a pulse and wait for the receiver. Each pulse samples the scene at the position chosen on release after a station-specific delay. A traversing plate keeps moving during that interval. The notebook shows each return relative to the plate centre at the instant of sampling. Orange marks the selected reading. Smaller marks show recent readings with matching station, motion and visibility settings. A ring around a mark at the edge indicates a return outside the plotted area.
 
 ## Install on muOS
 
@@ -11,14 +13,22 @@ A LÖVE 11.5 arcade target course for the Anbernic RG35XX Pro running muOS with 
 
 | Action | RG35XX Pro | Desktop keyboard |
 | --- | --- | --- |
-| Aim | D-pad or left stick | Arrows or WASD |
-| Fine aim | Hold B while aiming | Hold Shift while aiming |
-| Start, fire or play again | A | Space |
-| Pause or resume | Start | Enter |
-| Quit | Select while paused or at title/results | Esc while paused or at title/results |
+| Set up the station | D-pad up/down to select, left/right to change | Arrow keys |
+| Open instrument or send pulse | A | Space |
+| Pan instrument | D-pad or left stick | Arrows or WASD |
+| Fine pan | Hold B | Hold Shift |
+| Cycle magnification | X | Z |
+| Open or close notebook | Y | Tab |
+| Browse readings | D-pad left/right | Left/right arrows |
+| Pause and open setup / resume | Start | Enter |
+| Quit from setup | Select | Esc |
+
+The notebook holds the last 60 readings from this session. Each completed reading also appends to `observations.csv` in the LÖVE save directory (under `beaconridge/save/` on muOS). The CSV includes time, station, target motion, visibility, optic setting, air readings and the sample position in plate radii, with positive axes pointing right and down. Setup and notebook views pause the simulation.
 
 ## Develop
 
 From the repository root, run `love game/src` with LÖVE 11.5 installed. Run `python3 game/package.py` to regenerate the handheld ZIP. The inner `.love` file also runs on desktop LÖVE 11.5.
 
-The course uses temperature at each station's geopotential elevation to set the sky tint and mountain snow coverage. The temperature comes from the first layer of the U.S. Standard Atmosphere using the base temperature and lapse rate in [OpenBallistics atmosphere.rs](../crates/openballistics/src/atmosphere.rs) and the Celsius offset in [units.rs](../crates/openballistics/src/units.rs). See [atmosphere.lua](src/atmosphere.lua) for the calculation. The pulse and moving-disc rules use screen coordinates, course tiles and arcade timing in [course.lua](src/course.lua). The handheld runs the Lua game directly through PortMaster's LÖVE runtime.
+Station temperature and pressure use the first layer of the U.S. Standard Atmosphere, with the constants and pressure equation in [OpenBallistics atmosphere.rs](../crates/openballistics/src/atmosphere.rs) and the Celsius offset in [units.rs](../crates/openballistics/src/units.rs). See [atmosphere.lua](src/atmosphere.lua). Elevations are geopotential metres. The displayed weather values represent standard air at each station. Mist is a selectable optical condition. Temperature also drives sky tint and snow coverage.
+
+The fictional pulse timing and plate motion live in [course.lua](src/course.lua). The handheld runs the Lua instrument directly through PortMaster’s LÖVE runtime.

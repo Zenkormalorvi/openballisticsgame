@@ -10,3 +10,5 @@ a = space
 b = leftshift
 start = enter
 back = esc
+x = z
+y = tab
