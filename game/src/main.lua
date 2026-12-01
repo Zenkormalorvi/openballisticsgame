@@ -1,105 +1,116 @@
-local Course = require("course")
-local Signals = require("signals")
-local Optics = require("optics")
-local dial = 1
-local landscape = require("landscape")
-local atmosphere = require("atmosphere")
-local g = love.graphics
-local W,H = 640,480
-local ink,cream,mint,orange = {0.06,0.13,0.15},{0.98,0.95,0.85},{0.62,0.85,0.77},{1,0.60,0.32}
-local mode,run,backdrop,painted
-local setting,selected,saved = 1,0,true
-local fonts,sounds = {},{}
-local handheld = os.getenv("BEACON_HANDHELD") == "1"
-
-local function words(str,x,y,size,color)
-    g.setColor(color or cream); g.setFont(fonts[size]); g.print(str,x,y)
+local Course=require("course")
+local landscape=require("landscape")
+local atmosphere=require("atmosphere")
+local optics=require("optics")
+local g=love.graphics
+local W,H=640,480
+local dark={.075,.12,.125}
+local cream={.96,.94,.86}
+local muted={.70,.79,.75}
+local accent={.99,.70,.42}
+local handheld=os.getenv("BEACON_HANDHELD")=="1"
+local mode,run,backdrop,report,selected,painted
+local saveOK=true
+local fonts={}
+local function txt(str,x,y,size,col)
+    g.setColor(col or cream); g.setFont(fonts[size]); g.print(str,x,y)
 end
-local function right(str,x,y,size,color)
-    words(str,x-fonts[size]:getWidth(str),y,size,color)
+local function right(str,x,y,size,col)
+    txt(str,x-fonts[size]:getWidth(str),y,size,col)
 end
 local function panel(x,y,w,h)
-    g.setColor(ink[1],ink[2],ink[3],0.96); g.rectangle("fill",x,y,w,h)
+    g.setColor(dark[1],dark[2],dark[3],.95); g.rectangle("fill",x,y,w,h)
 end
-local function tone(name,hz,endHz,duration)
-    if not love.audio then return end
-    local rate=22050
-    local data=love.sound.newSoundData(math.floor(duration*rate),rate,16,1)
-    local phase=0
-    for i=0,data:getSampleCount()-1 do
-        local t=i/data:getSampleCount()
-        phase=phase+2*math.pi*(hz+(endHz-hz)*t)/rate
-        data:setSample(i,0.13*math.sin(phase)*math.min(1,t*25)*(1-t)^2)
-    end
-    sounds[name]=love.audio.newSource(data)
+local function keyLabel(pc,pad) return handheld and pad or pc end
+
+local function scoreLabel(shot)
+    if shot.x then return "X" end
+    return shot.value==0 and "M" or tostring(shot.value)
 end
-local function sound(key)
-    if sounds[key] then sounds[key]:stop(); sounds[key]:play() end
-end
-function love.load()
-    g.setDefaultFilter("nearest","nearest")
-    for _,s in ipairs({13,14,16,18,21,26,34,48}) do fonts[s]=g.newFont(s) end
-    mode,run="setup",Course.new()
-    backdrop=g.newCanvas(W,H)
-    tone("fire",610,230,0.16); tone("return",330,370,0.09)
-    tone("link",420,780,0.28); tone("online",460,1100,0.46)
+local function phaseLabel()
+    local n=#run.shots
+    if run:complete() then return "Card complete" end
+    if n<Course.sighters then return string.format("Practice   %d of %d",n+1,Course.sighters) end
+    return string.format("For record   %d of %d",n-Course.sighters+1,Course.forRecord)
 end
 
-local function refreshLandscape()
-    if painted==run.index or not run.station then return end
-    g.push("all")
-    g.setCanvas(backdrop); g.origin(); g.clear(0.08,0.15,0.17,1)
-    landscape.paint(run.station,run.index)
-    g.pop(); painted=run.index
+local function newReportSound()
+    local rate=22050
+    local samples=love.sound.newSoundData(math.floor(rate*.34),rate,16,1)
+    local rng=love.math.newRandomGenerator(71)
+    local low=0
+    for i=0,samples:getSampleCount()-1 do
+        local t=i/rate
+        local noise=rng:random()*2-1
+        low=.75*low+.25*noise
+        samples:setSample(i,noise*.29*math.exp(-120*t)+low*.60*math.exp(-17*t)+
+            .16*math.sin(2*math.pi*72*t)*math.exp(-23*t))
+    end
+    return love.audio.newSource(samples)
 end
-local function zoom()
-    run.zoom = run.zoom == 4 and 1 or run.zoom*2
+
+function love.load()
+    for _,size in ipairs({13,15,17,20,26,34}) do fonts[size]=g.newFont(size) end
+    g.setDefaultFilter("nearest","nearest")
+    backdrop=g.newCanvas(W,H)
+    if love.audio then report=newReportSound() end
+    mode,run,selected="brief",Course.new(1),0
 end
-local function configure(direction)
-    if run.pulse then return end
-    if setting==1 then run:select(run.index+direction)
-    elseif setting==2 then run.moving=not run.moving; run.clock=0; run.last=nil
-    elseif setting==3 then run.mist=not run.mist end
+
+local function record(shot)
+    local path="match-shots.csv"
+    if not love.filesystem.getInfo(path) then
+        local ok=love.filesystem.write(path,"utc,venue,phase,shot,mark,points,card_total\n")
+        if not ok then return false end
+    end
+    local n=#run.shots
+    return love.filesystem.append(path,string.format("%s,%s,%s,%d,%s,%d,%d\n",
+        os.date("!%Y-%m-%dT%H:%M:%SZ"),run.station.name,shot.practice and "practice" or "record",
+        shot.practice and n or n-Course.sighters,scoreLabel(shot),shot.practice and 0 or shot.value,run.total))
 end
-function love.keypressed(key,_,repeatKey)
-    if repeatKey then return end
+
+function love.keypressed(key,_,held)
+    if held then return end
     if key=="f11" and not handheld then
         love.window.setFullscreen(not love.window.getFullscreen(),"desktop")
         return
     end
-    if mode=="setup" then
-        if key=="up" then setting=(setting-2)%3+1
-        elseif key=="down" then setting=setting%3+1
-        elseif key=="left" then configure(-1)
-        elseif key=="right" then configure(1)
-        elseif key=="space" or key=="return" then mode="view"
-        elseif key=="escape" then love.event.quit() end
-    elseif mode=="view" then
-        if key=="space" and run:fire() then sound("fire")
-        elseif key=="z" then zoom()
-        elseif key=="c" then mode="chart"
-        elseif key=="tab" then selected=#run.log; mode="log"
-        elseif key=="return" or key=="escape" then mode="setup" end
-    elseif mode=="chart" then
-        if key=="up" or key=="down" then dial=3-dial
-        elseif key=="left" or key=="right" then
+    if mode=="brief" then
+        if key=="left" or key=="right" then
             local d=key=="left" and -1 or 1
-            if dial==1 then run.prism=(run.prism-1+d)%#Signals.prisms+1
-            else run.wave=(run.wave-1+d)%#Signals.waves+1 end
-        elseif key=="c" or key=="space" or key=="return" or key=="escape" then mode="view" end
-    elseif mode=="log" then
+            run=Course.new((run.index-1+d)%#Course.stations+1)
+        elseif key=="space" or key=="return" then mode="field"
+        elseif key=="escape" then love.event.quit() end
+    elseif mode=="field" then
+        if key=="space" then
+            local shot=run:fire()
+            if shot then
+                if report then report:stop(); report:play() end
+                saveOK=record(shot); selected=#run.shots
+            end
+        elseif key=="z" then
+            local nextZoom={[1]=5,[5]=10,[10]=1}
+            run.zoom=nextZoom[run.zoom]
+        elseif key=="tab" then mode="monitor"; selected=#run.shots
+        elseif key=="return" or key=="escape" then mode="pause" end
+    elseif mode=="monitor" then
         if key=="left" and selected>1 then selected=selected-1
-        elseif key=="right" and selected<#run.log then selected=selected+1
-        elseif key=="tab" or key=="escape" or key=="space" or key=="return" then mode="view" end
+        elseif key=="right" and selected<#run.shots then selected=selected+1
+        elseif run:complete() and key=="return" then
+            run=Course.new(run.index); mode="brief"; selected=0; saveOK=true
+        elseif run:complete() and key=="escape" then love.event.quit()
+        elseif not run:complete() and (key=="tab" or key=="escape" or key=="space" or key=="return") then mode="field" end
+    elseif mode=="pause" then
+        if key=="escape" then love.event.quit()
+        elseif key=="space" or key=="return" then mode="field" end
     end
 end
-local gamepadKeys={a="space", x="z", y="tab", start="return", back="escape", leftshoulder="c",
-    dpup="up", dpdown="down", dpleft="left", dpright="right"}
+local padKeys={a="space",x="z",y="tab",start="return",back="escape",dpleft="left",dpright="right"}
 function love.gamepadpressed(_,key)
-    if gamepadKeys[key] then love.keypressed(gamepadKeys[key]) end
+    if padKeys[key] then love.keypressed(padKeys[key]) end
 end
 function love.focus(focused)
-    if not focused and mode=="view" then mode="setup" end
+    if not focused and mode=="field" then mode="pause" end
 end
 local function movement()
     local dx,dy=0,0
@@ -125,225 +136,146 @@ local function movement()
     local norm=math.max(1,math.sqrt(dx*dx+dy*dy))
     return dx/norm,dy/norm,fine
 end
-local function record(entry)
-    local file="relay-observations.csv"
-    if not love.filesystem.getInfo(file) then
-        local ok=love.filesystem.write(file,"time_utc,reading,station,target,visibility,zoom,temperature_c,pressure_hpa,plate_x,plate_y,contact,call_sign,prism,waveform,response\n")
-        if not ok then return false end
-    end
-    local s=Course.stations[entry.station]
-    return love.filesystem.append(file,string.format("%s,%d,%s,%s,%s,%d,%.2f,%.2f,%.5f,%.5f,%s,%s,%s,%s,%s\n",
-        os.date("!%Y-%m-%dT%H:%M:%SZ"),entry.id,s.name,entry.moving and "traverse" or "fixed",
-        entry.mist and "mist" or "clear",entry.zoom,atmosphere.temperature(s.elevation),
-        atmosphere.pressure(s.elevation),entry.u,entry.v,tostring(entry.contact),entry.code,
-        Signals.prisms[entry.prism],Signals.waves[entry.wave],Signals.outcome(entry)))
-end
 function love.update(dt)
-    if mode~="view" then return end
-    local entry=run:update(math.min(dt,0.15),movement())
-    if entry then
-        saved=record(entry)
-        sound(entry.completed and "online" or entry.linked and "link" or "return")
-    end
+    if mode~="field" then return end
+    run:update(math.min(dt,.15),movement())
+    if run:complete() and run.time>=run.readyAt then mode="monitor"; selected=#run.shots end
 end
 
-local function plate()
-    local x,y=run:target()
-    local r=run.station.radius
-    local s=run.station
-    for i=0,math.min(2,run.links[run.index])-1 do
-        local px,py=run:base(i)
-        g.setColor(.15,.25,.25); g.rectangle("fill",px-1,py,2,9)
-        g.circle("fill",px,py,5)
-        g.setColor(.46,.96,.78); g.circle("fill",px,py,2)
-    end
-    local rail=run.moving and s.swing+6 or r+4
-    local baseX,baseY=run:base()
-    baseY=baseY+r+(run.moving and s.swing*0.23 or 0)+5
-    g.setColor(0.24,0.30,0.28)
-    g.rectangle("fill",baseX-rail,baseY,rail*2,3)
-    g.rectangle("fill",baseX-rail+3,baseY+2,2,5)
-    g.rectangle("fill",baseX+rail-5,baseY+2,2,5)
-    g.setColor(ink); g.rectangle("fill",x-1,y+r-1,2,baseY-y-r+4)
-    g.circle("fill",x,y,r+1)
-    g.setColor(0.86,0.84,0.73); g.circle("fill",x,y,r)
-    g.setColor(0.23,0.28,0.26); g.circle("line",x,y,r*0.76)
-    g.circle("fill",x,y,r*0.27)
-    if run.last and run.last.contact and (not run.last.linked or run.last.completed) then
-        g.setColor(0.84,0.36,0.15)
-        g.circle("fill",x+run.last.u*r,y+run.last.v*r,1.2)
-    end
+local function refreshBackdrop()
+    if painted==run.index then return end
+    g.push("all"); g.setCanvas(backdrop); g.origin()
+    landscape.paint(run.station,run.index)
+    g.setColor(.26,.32,.26)
+    g.polygon("fill",255,300,318,281,371,273,419,274,456,268,515,254,640,251,640,303,516,289,473,295,419,296,339,290)
+    g.pop(); painted=run.index
 end
 
-local function viewfinder()
-    -- Keep the sampled world position under the sight when switching zoom.
+-- The identical target face is used for the paper and the monitor diagram.
+local function face(x,y,r)
+    g.setColor(.93,.91,.82); g.rectangle("fill",x-r*1.16,y-r*1.16,2.32*r,2.32*r)
+    g.setColor(.12,.15,.15); g.circle("fill",x,y,r*.68)
+    for _,ring in ipairs(Course.rings) do
+        g.setColor(ring.radius<=.68 and {.81,.80,.72} or {.35,.37,.34})
+        g.circle("line",x,y,r*ring.radius,56)
+    end
+end
+local function field()
     local z=run.zoom
-    local ox=math.max(W*(1-z),math.min(0,320-z*run.x))
-    local oy=math.max(H*(1-z),math.min(0,230-z*run.y))
-    g.push(); g.translate(ox,oy); g.scale(z)
-    g.setColor(1,1,1); g.draw(backdrop); plate(); g.pop()
-    if run.mist then
-        g.setColor(0.77,0.80,0.78,0.39); g.rectangle("fill",0,0,W,H)
-    end
-    local x,y=ox+run.x*z,oy+run.y*z
-    local tint=Signals.colors[run.prism]
-    local progress=0
-    if run.pulse then progress=1-(run.pulse.arrival-run.clock)/run.station.travel end
-    if z==1 then Optics.rifle(tint,run.pulse and math.max(0,1-4*progress) or 0)
-    else Optics.lens(x,y,tint) end
-    if run.pulse then
-        local px,py=ox+run.pulse.x*z,oy+run.pulse.y*z
-        local startX,startY=z==1 and 383 or px+63,z==1 and 341 or py+82
-        Optics.pulse(startX,startY,px,py,progress,Signals.colors[run.pulse.prism])
-    elseif run.last and run.returnTime and run.clock-run.returnTime<0.7 then
-        local t=(run.clock-run.returnTime)/.7
-        g.setColor(1,.85,.62,1-t)
-        g.circle("line",ox+run.last.x*z,oy+run.last.y*z,4+18*t)
-    end
-    for _,width in ipairs({3,1}) do
-        g.setColor(width==3 and ink or cream); g.setLineWidth(width)
-        for _,d in ipairs({-1,1}) do
-            g.line(x+d*5,y,x+d*19,y); g.line(x,y+d*5,x,y+d*19)
-        end
-    end
-    g.setColor(cream); g.circle("fill",x,y,1)
-end
-
-local function header(title,detail)
-    panel(0,0,W,58)
-    words("BEACON RIDGE",17,9,18); words(title,18,34,13,mint)
-    right(detail,621,19,16,cream)
-end
-local function view()
-    viewfinder()
-    panel(12,12,185,47)
-    words(run.station.name,22,17,16)
-    words(string.format("%d / 3  LINKS",run.links[run.index]),22,39,13,mint)
-    panel(463,12,165,47)
-    words("CALL SIGN",474,17,13,mint)
-    right(run:code().name,616,31,18,cream)
-    local status=run.pulse and "Pulse in flight" or run.last and Signals.outcome(run.last) or "Receiver ready"
-    panel(12,391,202,77)
-    words(status,22,396,16,orange)
-    words(run.zoom.."x   "..Signals.prisms[run.prism].." / "..Signals.waves[run.wave],22,421,14)
-    words(handheld and "L1  Chart     X  Zoom" or "C  Chart     Z  Zoom",22,446,14,mint)
-end
-
-local function chart()
-    viewfinder()
-    panel(48,28,544,424)
-    words("Scope chart",68,42,26)
-    right("BEACON  /  "..run:code().name,569,52,16,orange)
-    words(string.format("%d m   /   %.1f C   /   %.0f hPa",run.station.elevation,atmosphere.temperature(run.station.elevation),atmosphere.pressure(run.station.elevation)),70,78,13,mint)
-    words("Call sign",72,102,14,mint); words("Prism",247,99,14,mint); words("Waveform",399,99,14,mint)
-    for i,code in ipairs(Signals.codes) do
-        local y=125+(i-1)*29
-        if code==run:code() then
-            g.setColor(.16,.26,.25); g.rectangle("fill",66,y-3,508,27)
-        end
-        words(code.name,73,y,16); words(Signals.prisms[code.prism],247,y,16,Signals.colors[code.prism])
-        Optics.glyph(code.wave,408,y+9,6,cream); words(Signals.waves[code.wave],426,y,16)
-    end
-    words("SCOPE SETTINGS",72,281,13,mint)
-    for i,name in ipairs({"Prism","Waveform"}) do
-        local x=68+(i-1)*258
-        g.setColor(i==dial and {.22,.32,.31} or {.11,.18,.19}); g.rectangle("fill",x,305,248,48,4)
-        if i==dial then g.setColor(orange); g.rectangle("fill",x,305,3,48) end
-        words(name,x+11,309,13,mint)
-        words(i==1 and Signals.prisms[run.prism] or Signals.waves[run.wave],x+11,326,18)
-    end
-    words("Up / down selects a dial. Left / right turns it.",72,371,16,mint)
-    words(handheld and "A    Return to range" or "Space    Return to range",72,409,18,cream)
-end
-
-local function setup()
-    g.setColor(1,1,1); g.draw(backdrop); plate()
-    local online=0
-    for _,links in ipairs(run.links) do if links==3 then online=online+1 end end
-    header("RELAY NETWORK",online==5 and "NETWORK ONLINE" or string.format("%d / 5  STATIONS ONLINE",online))
-    panel(18,77,433,296)
-    words("Relay station",34,87,26)
-    words(string.format("%d m elevation    %.1f C    %.0f hPa",run.station.elevation,
-        atmosphere.temperature(run.station.elevation),atmosphere.pressure(run.station.elevation)),35,128,16,mint)
-    local rows={
-        {"Station",run.station.name},{"Plate motion",run.moving and "Traverse" or "Fixed"},
-        {"Visibility",run.mist and "Mist" or "Clear"}}
-    for i,row in ipairs(rows) do
-        local y=173+(i-1)*45
-        if setting==i then
-            g.setColor(0.16,0.25,0.25); g.rectangle("fill",31,y-4,407,35)
-            g.setColor(orange); g.rectangle("fill",31,y-4,3,35)
-        end
-        words(row[1],42,y,16,mint); right(row[2],424,y,18,setting==i and cream or mint)
-    end
-    words(run.pulse and "Resume to finish the pending reading." or "Up / down to select. Left / right to change.",35,327,16,mint)
-    panel(0,395,W,85)
-    words(handheld and "A    Enter range" or "Space    Enter range",18,405,21,cream)
-    words(handheld and "L1 opens the scope chart in the field.     Select   Quit" or "C opens the scope chart in the field.     Esc   Quit",19,449,14,mint)
-end
-
-local function plot(entry)
-    local cx,cy,r=158,233,79
-    g.setColor(0.11,0.19,0.20); g.rectangle("fill",22,95,273,279)
-    g.setColor(0.34,0.43,0.42); g.line(34,cy,281,cy); g.line(cx,108,cx,361)
-    g.setColor(0.65,0.71,0.64)
-    g.circle("line",cx,cy,r); g.circle("line",cx,cy,0.76*r); g.circle("line",cx,cy,0.27*r)
-    if not entry then return end
-    -- Draw readings at true relative positions inside the plot. A clipped
-    -- symbol on the border marks a reading outside the displayed area.
-    for i=math.max(1,selected-11),selected do
-        local e=run.log[i]
-        if e.station==entry.station and e.moving==entry.moving and e.mist==entry.mist then
-            local dx,dy=e.u*r,e.v*r
-            local scale=math.max(1,math.abs(dx)/124,math.abs(dy)/125)
-            local x,y=cx+dx/scale,cy+dy/scale
-            g.setColor(i==selected and orange or mint)
-            g.circle(i==selected and "fill" or "line",x,y,i==selected and 5 or 3)
-            if scale>1 then g.circle("line",x,y,8) end
-        end
-    end
-end
-local function notebook()
-    header("FIELD NOTEBOOK","SESSION READINGS")
-    panel(0,58,W,422)
-    local entry=run.log[selected]
-    plot(entry)
-    if entry then
-        words(string.format("Reading %03d",entry.id),316,100,26)
-        words(Course.stations[entry.station].name,317,148,16,mint)
-        words(Signals.outcome(entry),317,193,21,orange)
-        words(entry.moving and "Traversing plate" or "Fixed plate",317,242,16)
-        words((entry.mist and "Mist" or "Clear").."    /    "..entry.zoom.."x optic",317,274,16)
-        words(entry.code.."   /   "..Signals.prisms[entry.prism].." "..Signals.waves[entry.wave],317,310,16,mint)
-        words("TX",317,342,13,mint)
-        Optics.glyph(entry.wave,350,349,6,Signals.colors[entry.prism])
-        words("RX",386,342,13,mint)
-        if entry.contact then
-            for _,code in ipairs(Signals.codes) do
-                if code.name==entry.code then Optics.glyph(code.wave,420,349,6,Signals.colors[code.prism]); break end
-            end
-        else words("--",414,342,13,mint) end
+    local sx,sy=run:sight()
+    local ox,oy=0,0
+    if z>1 then ox,oy=320-sx*z,240-sy*z end
+    local t=Course.target
+    local recover=math.max(0,run.readyAt-run.time)
+    g.push(); g.translate(ox,oy+recover*recover*7); g.scale(z)
+    g.setColor(1,1,1); g.draw(backdrop)
+    g.setColor(.26,.24,.18); g.rectangle("fill",t.x-9,t.y,2,25); g.rectangle("fill",t.x+7,t.y,2,25)
+    g.setLineWidth(1/z); face(t.x,t.y,t.r); g.setLineWidth(1)
+    local flap=math.sin(run.time*2+.6)*2+math.sin(run.time*3)
+    g.setColor(.33,.32,.25); g.rectangle("fill",345,247,1,34)
+    g.setColor(.74,.41,.24); g.polygon("fill",346,247,357,247+flap*.3,364,249+flap,357,251+flap,346,252)
+    g.pop()
+    local rx,ry=sx*z+ox,sy*z+oy
+    if z==1 then optics.rifle({.49,.57,.56},recover)
     else
-        words("No readings yet",316,150,26)
-        words("Fire a pulse and wait",317,212,18,mint)
-        words("for the receiver.",317,242,18,mint)
+        g.setColor(.06,.09,.10,.63)
+        for i=0,79 do
+            local a,b=i*math.pi/40,(i+1)*math.pi/40
+            g.polygon("fill",320+207*math.cos(a),240+207*math.sin(a),320+207*math.cos(b),240+207*math.sin(b),
+                320+441*math.cos(b),240+441*math.sin(b),320+441*math.cos(a),240+441*math.sin(a))
+        end
+        g.setColor(.08,.10,.10); g.setLineWidth(3); g.circle("line",320,240,207,80); g.setLineWidth(1)
     end
-    words("Left / right   Browse",22,404,16)
-    right(handheld and "Y   Return to instrument" or "Tab   Return to instrument",617,404,16,cream)
-    if entry then
-        words(saved and "Readings saved to relay-observations.csv" or "Storage unavailable for the last reading",22,449,14,mint)
+    for _,d in ipairs({-1,1}) do
+        local arm=z==1 and 12 or 37
+        g.setColor(.12,.16,.16); g.setLineWidth(2)
+        g.line(rx+d*3,ry,rx+d*arm,ry); g.line(rx,ry+d*3,rx,ry+d*arm)
+        g.setLineWidth(1)
     end
+    if recover>.49 then
+        g.setColor(.12,.15,.15,(recover-.49)*3.3); g.rectangle("fill",0,0,W,H)
+    end
+    panel(12,12,193,49); txt(run.station.name,22,17,17); txt(phaseLabel(),22,40,13,muted)
+    panel(12,420,225,49); txt(keyLabel("Z  Scope","X  Scope").."   ·   "..z.."x",22,426,15)
+    txt(keyLabel("Space  Fire     Tab  Monitor","A  Fire     Y  Monitor"),22,448,13,muted)
+end
+
+local function brief()
+    g.setColor(1,1,1); g.draw(backdrop)
+    panel(22,69,401,316)
+    txt("BEACON RIDGE",42,88,15,muted)
+    txt("F-Class club match",40,118,34)
+    txt("2 practice shots",42,184,20)
+    txt("10 shots for record   ·   100 points possible",42,214,17)
+    txt("VENUE   ‹   ›",42,273,13,muted); txt(run.station.name,42,294,20)
+    txt(string.format("%.1f °C    %.0f hPa",atmosphere.temperature(run.station.elevation),
+        atmosphere.pressure(run.station.elevation)),42,329,15,muted)
+    panel(22,396,401,56)
+    txt(keyLabel("Space  Take your place","A  Take your place"),41,404,20,accent)
+    txt(keyLabel("Left / right  Venue     Esc  Quit","Left / right  Venue     Select  Quit"),42,432,13,muted)
+end
+
+local function monitor()
+    g.clear(dark[1],dark[2],dark[3],1)
+    txt("FIRING POINT MONITOR",18,15,15,muted)
+    txt(run:complete() and "Final scorecard" or "Shot plot",17,39,26)
+    right(run.station.name,620,20,17)
+    local cx,cy,r=163,232,114
+    face(cx,cy,r)
+    for i,shot in ipairs(run.shots) do
+        local scale=math.max(1,math.abs(shot.u)/1.12,math.abs(shot.v)/1.12)
+        local x,y=cx+r*shot.u/scale,cy+r*shot.v/scale
+        g.setColor(.09,.15,.15); g.circle("fill",x,y,5)
+        g.setColor(shot.practice and {.56,.91,.85} or accent)
+        if shot.practice then g.circle("line",x,y,3.5) else g.circle("fill",x,y,3.5) end
+        if i==selected then
+            g.setColor(.16,.20,.20); g.setLineWidth(3); g.circle("line",x,y,8)
+            g.setLineWidth(1); g.setColor(1,.97,.86); g.circle("line",x,y,8)
+        end
+    end
+    g.setColor(.56,.91,.85); g.circle("line",40,384,4)
+    txt("Practice",51,375,15,muted)
+    g.setColor(accent); g.circle("fill",147,384,4)
+    txt("Record",158,375,15,muted)
+    txt("MATCH TOTAL",320,100,13,muted); txt(string.format("%d / 100",run.total),318,120,34)
+    right(string.format("%d X",run.xs),621,136,17,accent)
+    txt("PRACTICE",320,178,13,muted)
+    for i=1,2 do txt(run.shots[i] and scoreLabel(run.shots[i]) or "–",320+(i-1)*44,199,20) end
+    txt("FOR RECORD",320,240,13,muted)
+    for i=1,10 do
+        local shot=run.shots[i+2]
+        local x,y=320+((i-1)%5)*53,263+math.floor((i-1)/5)*31
+        txt(shot and scoreLabel(shot) or "–",x,y,20)
+    end
+    local shot=run.shots[selected]
+    if shot then
+        local name=shot.practice and "Practice "..selected or "Record "..(selected-2)
+        local value=shot.x and "X (10)" or shot.value==0 and "Miss" or tostring(shot.value)
+        txt(name.."   ·   "..value,320,353,17,accent)
+        txt("Left / right  Review shots",320,380,13,muted)
+    else txt("Waiting for the first shot",320,353,15,muted) end
+    if not saveOK then txt("CSV could not be saved",21,401,13,accent) end
+    g.setColor(.3,.37,.35); g.line(19,427,621,427)
+    if run:complete() then
+        txt(keyLabel("Enter  New match","Start  New match"),20,443,17,accent)
+        right(keyLabel("Esc  Quit","Select  Quit"),619,446,15,muted)
+    else txt(keyLabel("Tab  Back to firing point","Y  Back to firing point"),20,443,17,accent) end
 end
 
 function love.draw()
-    refreshLandscape()
+    refreshBackdrop()
     local w,h=g.getDimensions()
-    local scale=math.min(w/W,h/H)
-    g.clear(ink[1],ink[2],ink[3],1)
-    g.push(); g.translate((w-W*scale)/2,(h-H*scale)/2); g.scale(scale)
-    if mode=="setup" then setup()
-    elseif mode=="view" then view()
-    elseif mode=="chart" then chart()
-    else notebook() end
+    local s=math.min(w/W,h/H)
+    g.clear(.055,.08,.08,1)
+    g.push(); g.translate((w-W*s)/2,(h-H*s)/2); g.scale(s)
+    if mode=="brief" then brief()
+    elseif mode=="monitor" then monitor()
+    else
+        field()
+        if mode=="pause" then
+            panel(112,157,416,145); txt("Match paused",135,180,26)
+            txt(keyLabel("Enter  Resume     Esc  Quit","Start  Resume     Select  Quit"),135,242,17,muted)
+        end
+    end
     g.pop()
 end

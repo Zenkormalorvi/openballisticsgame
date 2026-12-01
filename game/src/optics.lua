@@ -1,15 +1,15 @@
 local g = love.graphics
 local Optics = {}
 
--- Angular ceramic shells, luminous cells and a suspended prism on the pulse rifle.
+-- Low, supported silhouette in the unmagnified firing-point view.
 local function shape(c,...)
     g.setColor(c); g.polygon("fill",...)
 end
 local shadow={0.055,0.10,0.13}
 local alloy={0.23,0.32,0.34}
 local light={0.49,0.58,0.57}
-local shell={0.69,0.37,0.19}
-local copper={0.93,0.58,0.28}
+local shell={0.37,0.25,0.16}
+local copper={0.55,0.40,0.27}
 function Optics.rifle(color,kick)
     g.push()
     g.translate(0,math.floor(kick*8))
@@ -42,39 +42,6 @@ function Optics.rifle(color,kick)
     g.setColor(color); g.arc("line","open",521,373,10,3.5,5.7,18)
     g.circle("fill",523,371,2)
     g.pop()
-end
-
-function Optics.glyph(wave,x,y,size,color)
-    g.setColor(color); g.setLineWidth(2)
-    if wave==1 then g.circle("line",x,y,size)
-    elseif wave==2 then
-        g.line(x,y+size,x,y,x-size,y-size); g.line(x,y,x+size,y-size)
-    else
-        g.line(x-size,y+size*.6,x-size*.3,y+size*.6,x-size*.3,y-size*.5,x+size,y-size*.5)
-    end
-    g.setLineWidth(1)
-end
-
-function Optics.lens(x,y,color)
-    g.setLineWidth(2)
-    for i=0,3 do
-        local angle=i*math.pi/2
-        g.setColor(0.04,0.11,0.14,0.75)
-        g.arc("line","open",x,y,91,angle+0.12,angle+1.42,32)
-        g.setColor(color[1],color[2],color[3],0.85)
-        g.arc("line","open",x,y,88,angle+0.45,angle+0.8,12)
-    end
-    g.setLineWidth(1)
-end
-
-function Optics.pulse(ax,ay,bx,by,f,color)
-    local t=math.min(1,f*1.18)
-    local x,y=ax+(bx-ax)*t,ay+(by-ay)*t
-    local tail=math.max(0,t-0.16)
-    local tx,ty=ax+(bx-ax)*tail,ay+(by-ay)*tail
-    g.setColor(color[1],color[2],color[3],0.3); g.setLineWidth(6); g.line(tx,ty,x,y)
-    g.setColor(color); g.setLineWidth(2); g.line(tx,ty,x,y)
-    g.setColor(1,1,0.94); g.circle("fill",x,y,2); g.setLineWidth(1)
 end
 
 return Optics

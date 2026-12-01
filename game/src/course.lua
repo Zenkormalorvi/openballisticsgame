@@ -1,79 +1,62 @@
-local Signals = require("signals")
 local Course = {}
 Course.__index = Course
-
--- Each instrument station has a fictional pulse delay and a marked target.
-local stations = {
-    {name="MIRROR INLET", elevation=120, x=344, y=282, radius=15, travel=0.36, swing=12},
-    {name="CEDAR SOUND", elevation=640, x=259, y=249, radius=13, travel=0.48, swing=20},
-    {name="COPPER PASS", elevation=1320, x=419, y=223, radius=11, travel=0.60, swing=24},
-    {name="FROST BASIN", elevation=2050, x=292, y=242, radius=9, travel=0.70, swing=30},
-    {name="SUMMIT RELAY", elevation=2940, x=364, y=197, radius=7, travel=0.80, swing=36}
+Course.sighters = 2
+Course.forRecord = 10
+Course.stations = {
+    {name="Mirror Inlet", elevation=120}, {name="Cedar Sound", elevation=640},
+    {name="Copper Pass", elevation=1320}, {name="Frost Basin", elevation=2050},
+    {name="Summit Ridge", elevation=2940}
 }
-Course.stations = stations
 
-function Course.new()
-    local self = setmetatable({index=1, zoom=1, moving=false, mist=false, log={}, count=0}, Course)
-    self.links = {0,0,0,0,0}
-    self.prism, self.wave = 1, 1
-    self:select(1)
-    return self
+-- A single sheet in scene coordinates. Both displays use this same ring geometry.
+Course.target = {x=397,y=263,r=13}
+Course.rings = {
+    {radius=.09, value=10, x=true}, {radius=.21, value=10}, {radius=.36, value=9},
+    {radius=.52, value=8}, {radius=.68, value=7}, {radius=.84, value=6}, {radius=1, value=5}
+}
+
+function Course.new(index)
+    return setmetatable({index=index, station=Course.stations[index], shots={}, total=0, xs=0,
+        x=Course.target.x-9,y=Course.target.y+4, zoom=1, time=0, readyAt=0}, Course)
 end
 
-function Course:select(index)
-    if self.pulse then return end
-    self.index = (index-1) % #stations + 1
-    self.station = stations[self.index]
-    self.x, self.y = 320, 250
-    self.clock, self.last = 0, nil
+function Course:complete()
+    return #self.shots == Course.sighters+Course.forRecord
 end
 
-function Course:base(completed)
-    local step=math.min(completed or self.links[self.index],2)
-    local dx=({0,82,-65})[step+1]
-    local dy=({0,-17,12})[step+1]
-    return self.station.x+dx,self.station.y+dy
-end
-function Course:target(at)
-    local s, t = self.station, at or self.clock
-    local x,y=self:base()
-    if not self.moving then return x,y end
-    return x + s.swing * math.sin(t * 0.72), y + s.swing * 0.23 * math.sin(t * 1.05)
+function Course:sight()
+    -- Express the slight motion of the game cursor in pixels of the illustrated scene.
+    return self.x + 1.3*math.sin(self.time*1.4)+.5*math.sin(self.time*2.4),
+           self.y + 1.0*math.sin(self.time*.9)+.4*math.cos(self.time*2)
 end
 
-function Course:code()
-    return Signals.code(self.index,self.links[self.index])
+function Course:update(dt,dx,dy,fine)
+    self.time=self.time+dt
+    local speed=(fine and 18 or 80)/self.zoom
+    self.x=math.max(265,math.min(495,self.x+dx*dt*speed))
+    self.y=math.max(178,math.min(310,self.y+dy*dt*speed))
 end
 
 function Course:fire()
-    if self.pulse then return false end
-    self.pulse = {x=self.x, y=self.y, arrival=self.clock+self.station.travel,
-        moving=self.moving, mist=self.mist, zoom=self.zoom, code=self:code(), prism=self.prism, wave=self.wave}
-    return true
+    if self:complete() or self.time<self.readyAt then return end
+    local x,y=self:sight()
+    local u,v=(x-self.target.x)/self.target.r,(y-self.target.y)/self.target.r
+    local n=#self.shots+1
+    local shot={u=u,v=v,practice=n<=self.sighters,value=0,x=false}
+    local radius=math.sqrt(u*u+v*v)
+    for _,ring in ipairs(self.rings) do
+        if radius<=ring.radius then
+            shot.value,shot.x=ring.value,ring.x==true
+            break
+        end
+    end
+    table.insert(self.shots,shot)
+    if not shot.practice then
+        self.total=self.total+shot.value
+        if shot.x then self.xs=self.xs+1 end
+    end
+    self.readyAt=self.time+.65
+    return shot
 end
 
-function Course:update(dt, dx, dy, fine)
-    self.clock = self.clock + dt
-    local speed = (fine and 40 or 140) / self.zoom
-    self.x = math.max(8, math.min(632, self.x + dx * dt * speed))
-    self.y = math.max(8, math.min(472, self.y + dy * dt * speed))
-    local p = self.pulse
-    if not p or self.clock < p.arrival then return end
-    local tx, ty = self:target(p.arrival)
-    local u, v = (p.x-tx)/self.station.radius, (p.y-ty)/self.station.radius
-    self.count = self.count + 1
-    local sample = {id=self.count, station=self.index, u=u, v=v,
-        moving=p.moving, mist=p.mist, zoom=p.zoom, contact=u*u+v*v <= 1}
-    sample.x, sample.y = p.x, p.y
-    sample.code, sample.prism, sample.wave = p.code.name, p.prism, p.wave
-    sample.matched = p.prism==p.code.prism and p.wave==p.code.wave
-    sample.linked = sample.contact and sample.matched and self.links[self.index]<3
-    if sample.linked then self.links[self.index]=self.links[self.index]+1 end
-    sample.completed = sample.linked and self.links[self.index]==3
-    self.returnTime = self.clock
-    table.insert(self.log,sample)
-    if #self.log > 60 then table.remove(self.log,1) end
-    self.last, self.pulse = sample, nil
-    return sample
-end
 return Course
